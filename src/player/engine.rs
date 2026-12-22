@@ -1,7 +1,7 @@
 //! UCI engines (Stockfish, Leela, ...), as child processes.
 
 use super::{Ask, Reporter, Say, builtin};
-use crate::game::{Game, Skill};
+use crate::game::{Game, Skill, variant};
 use anyhow::{Context, Result, bail};
 use cozy_chess::Color;
 use std::path::{Path, PathBuf};
@@ -50,7 +50,12 @@ pub fn discover() -> Vec<Found> {
 
 /// What the engine at `path` can play with.
 pub fn skill(path: &Path) -> Skill {
-    if path.as_os_str() == builtin::PATH { Skill::Any } else { Skill::Chess }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    match name {
+        name if name == builtin::PATH => Skill::Any,
+        name if name.contains("fairy") => Skill::Fairy,
+        _ => Skill::Chess,
+    }
 }
 
 pub fn name_of(path: &Path) -> String {
@@ -66,7 +71,10 @@ pub(crate) enum Engine {
 }
 
 pub(crate) struct Program {
+    skill: Skill,
     options: Vec<String>,
+    /// The fairy pieces it was told about, as a variant file, and how many such files there were.
+    variant: (String, usize),
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     /// Held for `kill_on_drop`.
@@ -233,7 +241,7 @@ impl Program {
             .with_context(|| format!("Can't start {}", path.display()))?;
         let stdin = child.stdin.take().context("No engine stdin")?;
         let lines = BufReader::new(child.stdout.take().context("No engine stdout")?).lines();
-        let mut engine = Self { options: Vec::new(), stdin, lines, _child: child };
+        let mut engine = Self { skill: skill(path), options: Vec::new(), variant: Default::default(), stdin, lines, _child: child };
 
         engine.send("uci").await?;
         let mut elo_range = None;
@@ -255,8 +263,8 @@ impl Program {
             let elo = elo.clamp(min, max);
             engine.send(&format!("setoption name UCI_LimitStrength value true\nsetoption name UCI_Elo value {elo}")).await?;
         }
-        engine.send("ucinewgame\nisready").await?;
-        while engine.line().await?.trim() != "readyok" {}
+        engine.send("ucinewgame").await?;
+        engine.settle().await?;
         Ok(engine)
     }
 
@@ -267,8 +275,40 @@ impl Program {
         Ok(())
     }
 
+    /// Tells Fairy-Stockfish what the game's own pieces can do.
+    async fn introduce(&mut self, game: &Game) -> Result<()> {
+        let kinds = game.start().kinds();
+        let wanted = if kinds.is_empty() { String::new() } else { variant("NAME", game.start()) };
+        if self.skill != Skill::Fairy || self.variant.0 == wanted {
+            return Ok(());
+        }
+        if wanted.is_empty() {
+            self.send("setoption name UCI_Variant value chess").await?;
+        } else {
+            // A name can't be used twice.
+            self.variant.1 += 1;
+            let name = format!("acrux{}", self.variant.1);
+            let file = tempfile::Builder::new().prefix("acrux-chess-").suffix(".ini").tempfile()?;
+            std::fs::write(file.path(), wanted.replace("NAME", &name))?;
+            // There is no network for such games.
+            let path = file.path().display();
+            self.send(&format!("setoption name Use NNUE value false\nsetoption name VariantPath value {path}\nsetoption name UCI_Variant value {name}")).await?;
+            self.settle().await?;
+        }
+        self.variant.0 = wanted;
+        self.send("ucinewgame").await?;
+        self.settle().await
+    }
+
+    async fn settle(&mut self) -> Result<()> {
+        self.send("isready").await?;
+        while self.line().await?.trim() != "readyok" {}
+        Ok(())
+    }
+
     async fn think(&mut self, game: &Game, millis: u64, told: Told<'_>) -> Result<(Option<String>, Vec<Line>)> {
-        self.send(&format!("{}\ngo movetime {millis}", game.uci_position(Skill::Chess))).await?;
+        self.introduce(game).await?;
+        self.send(&format!("{}\ngo movetime {millis}", game.uci_position(self.skill))).await?;
         let black = game.turn() == Color::Black;
         let search = async {
             let mut lines = Vec::new();
@@ -313,5 +353,94 @@ mod tests {
         assert_eq!(eval_of(info, true).as_deref(), Some("depth 12, -0.35"));
         assert_eq!(eval_of("info depth 9 score mate -2 pv a1a2", true).as_deref(), Some("depth 9, #2"));
         assert_eq!(eval_of("info depth 9 currmove e2e4", false), None);
+    }
+
+    fn fairy_stockfish() -> Option<PathBuf> {
+        let named = std::env::var_os("FAIRY_STOCKFISH").map(PathBuf::from);
+        named.or_else(|| discover().into_iter().map(|e| e.path).find(|p| skill(p) == Skill::Fairy))
+    }
+
+    /// Random games with pieces of every sort: in each position it has to see the moves that we see.
+    #[test]
+    fn fairy_stockfish_agrees_about_drawn_pieces() {
+        let Some(path) = fairy_stockfish() else {
+            eprintln!("skipped: no Fairy-Stockfish installed");
+            return;
+        };
+        let kinds = crate::game::betza::tests::samples();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mut engine = Program::start(&path, None).await.unwrap();
+            let (mut seed, mut seen) = (11_u64, 0);
+            let mut random = |below: usize| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (seed >> 33) as usize % below
+            };
+            let mut trials = Vec::new();
+            for start in [
+                "rcdakfgr/jpehpjpp/8/8/8/8/JPEHPJPP/RCDAKFGR w KQkq - 0 1",
+                "4k3/1P4h1/3g4/2a2c2/3E1D2/2F5/6p1/4K3 w - - 0 1",
+                "3hk3/8/2e5/4G3/2C3d1/8/3J4/4K2A b - - 0 1",
+            ] {
+                trials.extend((0..5).map(|_| (start, kinds.clone())));
+            }
+            // Pieces that nobody thought of, too.
+            use crate::game::kind::{Mirror, Route};
+            while trials.len() < 55 {
+                let mut some = |most: usize| -> Vec<Route> {
+                    let mut routes = Vec::new();
+                    for _ in 0..=random(most) {
+                        let (x, y) = (random(4) as i8, random(7) as i8 - 3);
+                        if (x, y) == (0, 0) {
+                            continue;
+                        }
+                        let line = random(2) == 0 && x.max(y.abs()) < 3;
+                        let far = if line { 1 + random(7 / x.max(y.abs()) as usize) as i8 } else { 1 };
+                        let mirror = [Mirror::Two, Mirror::Four, Mirror::Eight][random(3)];
+                        let jumps = random(2) == 0 && !line;
+                        for n in 1..=far {
+                            let steps = (1..=n).map(|i| (x * i, y * i)).collect();
+                            routes.extend(mirror.of(&Route { steps, jumps }));
+                        }
+                    }
+                    routes
+                };
+                let made: Vec<_> = "ACDE".chars().map(|c| crate::game::betza::tests::made(c, some(3), (c > 'C').then(|| some(2)))).collect();
+                let start = "acdekdca/pppppppp/8/8/8/8/PPPPPPPP/ACDEKDCA w - - 0 1";
+                if made.iter().all(|k| k.check().is_ok() && crate::game::betza::betza(k).is_some()) && Game::with_kinds(start, &made).is_ok() {
+                    trials.push((start, made));
+                }
+            }
+            for (start, kinds) in trials {
+                {
+                    let mut g = Game::with_kinds(start, &kinds).unwrap();
+                    while g.outcome().is_none() && g.moves().len() < 50 {
+                        engine.introduce(&g).await.unwrap();
+                        engine.send(&format!("{}\ngo perft 1", g.uci_position(Skill::Fairy))).await.unwrap();
+                        let mut theirs = Vec::new();
+                        loop {
+                            let line = engine.line().await.unwrap();
+                            if line.starts_with("Nodes searched") {
+                                break;
+                            }
+                            theirs.extend(line.strip_suffix(": 1").map(str::to_owned));
+                        }
+                        let mut ours: Vec<_> = g.legal().iter().map(|l| l.uci.clone()).collect();
+                        ours.sort();
+                        theirs.sort();
+                        assert_eq!(ours, theirs, "{} {}", g.fen(), variant("", g.start()));
+                        seen += 1;
+                        let mv = g.legal()[random(g.legal().len())].uci.clone();
+                        g.play(&mv).unwrap();
+                    }
+                }
+            }
+            assert!(seen > 1000, "{seen}");
+            // Back to chess, and to other pieces.
+            let (best, _) = engine.think(&Game::default(), 50, &mut |_| {}).await.unwrap();
+            assert!(Game::default().find(&best.unwrap()).is_ok());
+            let g = Game::with_kinds("3qk3/8/8/8/8/8/8/3AK3 w - - 0 1", &kinds[..1]).unwrap();
+            assert_eq!(engine.think(&g, 50, &mut |_| {}).await.unwrap().0.as_deref(), Some("d1d8"));
+        });
     }
 }

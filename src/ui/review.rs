@@ -53,9 +53,10 @@ impl ChessApp {
     /// The strongest engine that can make sense of the whole game.
     pub(super) fn reviewer(&self) -> Option<&Found> {
         let rank = |e: &&Found| match skill(&e.path) {
-            Skill::Any => 2,
-            _ if e.name.to_lowercase().contains("stockfish") => 0,
-            _ => 1,
+            Skill::Any => 3,
+            Skill::Fairy => 1,
+            Skill::Chess if e.name.to_lowercase().contains("stockfish") => 0,
+            Skill::Chess => 2,
         };
         let able = |e: &&Found| self.table.game.unreviewable(skill(&e.path)).is_none();
         self.engines.iter().filter(able).min_by_key(rank)

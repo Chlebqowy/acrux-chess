@@ -7,6 +7,7 @@ mod explain;
 mod illegal;
 pub mod kind;
 pub mod position;
+pub mod betza;
 mod skill;
 #[cfg(test)]
 mod fairy_tests;
@@ -15,7 +16,7 @@ mod tests;
 
 pub use kind::{Kind, Kinds, Piece, Rule};
 pub use position::{Board, Move};
-pub use skill::Skill;
+pub use skill::{Skill, variant};
 
 /// Marks an illegal move in a PGN, as a PGN comment.
 const ILLEGAL: &str = " {illegal}";
@@ -421,7 +422,7 @@ impl Game {
 
     /// Why it can't judge the whole game.
     pub fn unreviewable(&self, skill: Skill) -> Option<String> {
-        self.positions.iter().find_map(|p| skill.misses(p)).or_else(|| skill.misses_any(self.start().kinds()))
+        skill.misses_any(self.start().kinds()).or_else(|| self.positions.iter().find_map(|p| skill.misses_crowd(p)))
     }
 
     /// From which position on an engine can follow every move.

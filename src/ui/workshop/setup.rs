@@ -151,7 +151,10 @@ impl ChessApp {
         match &game {
             Ok(game) => {
                 if game.beyond(Skill::Chess).is_some() {
-                    ui.weak("Of the engines, the built-in one can play this.");
+                    ui.weak(match game.beyond(Skill::Fairy) {
+                        None => "Of the engines, Fairy-Stockfish and the built-in one can play this.",
+                        Some(_) => "Of the engines, only the built-in one can play this.",
+                    });
                 }
             }
             Err(why) => drop(ui.colored_label(ui.visuals().warn_fg_color, why)),

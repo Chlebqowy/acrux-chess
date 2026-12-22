@@ -40,6 +40,11 @@ that could be jumped over is in check. A move with several jumps is written with
 **Set-ups.** The other half of that screen: put pieces anywhere, save the position by name, and play from it. Both are kept
 in `~/.local/state/acrux-chess/fairy.json`. A game keeps the moves its pieces began with.
 
+**Fairy-Stockfish** plays with, and reviews, the drawn pieces that its notation can express: leaps of up to three squares,
+and straight lines of steps like a rook's, bishop's or knight's, the same to the left as to the right. Its legal moves are
+tested against the app's own. Only it gives out brilliant and great moves in fairy games. Ways that turn a corner and
+can be blocked, longer leaps and checkers are left to the built-in engine.
+
 **The built-in engine** plays by the app's own rules, so it can take part in any game: with whatever piece you draw, with
 checkers, or with forty queens. It looks about seven moves ahead in a second and is much weaker than Stockfish. It also
 reviews the games that no other engine can follow, but only roughly, so it never calls a move brilliant or great.
