@@ -14,13 +14,13 @@ use std::sync::Arc;
 const SIZE: u32 = 320;
 
 macro_rules! set {
-    ($($name:literal)*) => { [$(include_bytes!(concat!("../../assets/", $name, ".svg"))),*] };
+    ($($name:literal)*) => { [$(include_bytes!(concat!("../../assets/", $name))),*] };
 }
 
 /// White, then black, each from pawn to king.
 static PIECES: [&[u8]; 12] = set!(
-    "pieces/wP" "pieces/wN" "pieces/wB" "pieces/wR" "pieces/wQ" "pieces/wK"
-    "pieces/bP" "pieces/bN" "pieces/bB" "pieces/bR" "pieces/bQ" "pieces/bK"
+    "pieces/wP.svg" "pieces/wN.svg" "pieces/wB.svg" "pieces/wR.svg" "pieces/wQ.svg" "pieces/wK.svg"
+    "pieces/bP.svg" "pieces/bN.svg" "pieces/bB.svg" "pieces/bR.svg" "pieces/bQ.svg" "pieces/bK.svg"
 );
 
 /// What fairy pieces can look like: a figure on a foot, drawn around (0, 0), about 10 units each way.
@@ -45,8 +45,8 @@ const DISCS: usize = 9;
 pub(super) const KNOOK: usize = 8;
 
 static PLAYERS: [&[u8]; 8] = set!(
-    "players/person" "players/stockfish" "players/engine" "players/claude" "players/codex" "players/gemini"
-    "players/kimi" "players/local"
+    "players/person.svg" "players/stockfish.png" "players/engine.svg" "players/claude.svg" "players/codex.svg"
+    "players/gemini.svg" "players/kimi.svg" "players/local.svg"
 );
 
 /// Simpler than the board's pieces, whose thick outline and shading would blur at this size.
@@ -79,9 +79,17 @@ type Set = Arc<Vec<TextureHandle>>;
 fn load(ctx: &Context) -> Set {
     let options = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
     let fairies = Color::ALL.into_iter().flat_map(|color| (0..LOOKS.len()).map(move |look| fairy(look, color).into_bytes()));
-    let all = PIECES.iter().chain(&PLAYERS).map(|svg| svg.to_vec()).chain(fairies);
-    let textures = all.enumerate().map(|(n, svg)| ctx.load_texture(format!("art-{n}"), render(&svg, SIZE), options));
+    let all = PIECES.iter().chain(&PLAYERS).map(|art| art.to_vec()).chain(fairies);
+    let textures = all.enumerate().map(|(n, art)| ctx.load_texture(format!("art-{n}"), bundled(&art), options));
     Arc::new(textures.collect())
+}
+
+/// Stockfish's logo only exists in pixels, the rest is SVG.
+fn bundled(art: &[u8]) -> ColorImage {
+    if art.starts_with(b"\x89PNG") {
+        return raster(art, SIZE).unwrap_or_else(|_| ColorImage::filled([SIZE as usize; 2], Color32::TRANSPARENT));
+    }
+    render(art, SIZE)
 }
 
 fn render(svg: &[u8], pixels: u32) -> ColorImage {
@@ -146,7 +154,11 @@ pub(super) fn read_picture(path: &Path, pixels: u32) -> Result<ColorImage, Strin
         usvg::Tree::from_data(&bytes, &usvg::Options::default()).map_err(|e| e.to_string())?;
         return Ok(render(&bytes, pixels));
     }
-    let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    raster(&bytes, pixels)
+}
+
+fn raster(bytes: &[u8], pixels: u32) -> Result<ColorImage, String> {
+    let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     let small = image.resize(pixels, pixels, image::imageops::FilterType::Triangle).into_rgba8();
     let mut square = image::RgbaImage::new(pixels, pixels);
     let (x, y) = ((pixels - small.width()) / 2, (pixels - small.height()) / 2);
@@ -299,7 +311,7 @@ mod tests {
     #[test]
     fn every_piece_is_drawn_and_different() {
         let fairies = Color::ALL.into_iter().flat_map(|color| (0..LOOKS.len()).map(move |look| render(fairy(look, color).as_bytes(), SIZE)));
-        let all: Vec<_> = PIECES.iter().chain(&PLAYERS).map(|svg| render(svg, SIZE)).chain(fairies).collect();
+        let all: Vec<_> = PIECES.iter().chain(&PLAYERS).map(|art| bundled(art)).chain(fairies).collect();
         for (n, image) in all.iter().enumerate() {
             let filled = image.pixels.iter().filter(|p| p.a() == 255).count();
             assert!(filled > (SIZE * SIZE / 6) as usize, "piece {n}: {filled}");
