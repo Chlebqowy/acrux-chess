@@ -15,7 +15,7 @@ use egui::{
 use std::sync::Arc;
 
 /// Engine time per position.
-const MILLIS: u64 = 300;
+pub(super) const MILLIS: u64 = 300;
 
 /// chess.com's colour code, which viewers know.
 pub(super) fn color(verdict: Verdict) -> Color32 {
@@ -70,10 +70,14 @@ impl ChessApp {
     /// Keeps the live review up with the game, or drops it when it isn't wanted.
     pub(super) fn follow_review(&mut self, ctx: &egui::Context) {
         let live = self.live && !self.table.has_human();
-        if !live && !self.reviewing {
+        let over = self.table.game.outcome().is_some();
+        if !live && !self.reviewing && !over {
             self.review = None;
         }
         if !live {
+            if let Some(review) = &mut self.review {
+                review.tick();
+            }
             return;
         }
         if self.review.as_mut().is_none_or(|r| !r.follow(&self.table.game)) {
@@ -84,7 +88,7 @@ impl ChessApp {
         }
     }
 
-    fn new_review(&self, ctx: &egui::Context, millis: u64) -> Option<Review> {
+    pub(super) fn new_review(&self, ctx: &egui::Context, millis: u64) -> Option<Review> {
         let wake = ctx.clone();
         let wake = Arc::new(move || wake.request_repaint());
         Some(Review::start(self.table.runtime(), &self.table.game, self.reviewer()?, millis, wake))
@@ -92,7 +96,8 @@ impl ChessApp {
 
     /// The live review on the normal screen: the graph under the board and the bar beside it.
     pub(super) fn show_live(&mut self, ui: &mut Ui) {
-        let Some(review) = &mut self.review else { return };
+        let live = self.live && !self.table.has_human();
+        let Some(review) = self.review.as_mut().filter(|_| live) else { return };
         let last = review.positions.len() - 1;
         Panel::bottom("live-graph").exact_size(104.0).resizable(false).show_separator_line(false).frame(backdrop()).show(ui, |ui| {
             ui.add_space(4.0);
@@ -150,14 +155,7 @@ impl ChessApp {
             if let Some(outcome) = review.outcome {
                 ui.label(outcome.text());
             }
-            if let Some(why) = &review.trouble {
-                ui.colored_label(ui.visuals().error_fg_color, why);
-            } else if !review.done() {
-                let (done, all) = (review.analysed(), review.evals.len());
-                let text = format!("{} is looking at position {} of {all}", review.engine, done + 1);
-                let bar = ui.add(ProgressBar::new(done as f32 / all as f32).text(&text));
-                bar.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, &text));
-            }
+            progress(ui, &review);
             ui.add_space(4.0);
             tiles::banner(ui, &review, review.ply, 58.0);
             graph(ui, &mut review, 76.0);
@@ -305,10 +303,27 @@ fn steps(ui: &mut Ui, review: &mut Review) {
     });
 }
 
+/// How far the engine is, until it is done.
+pub(super) fn progress(ui: &mut Ui, review: &Review) {
+    if let Some(why) = &review.trouble {
+        ui.colored_label(ui.visuals().error_fg_color, why);
+    } else if !review.done() {
+        let (done, all) = (review.analysed(), review.evals.len());
+        let text = format!("{} is looking at position {} of {all}", review.engine, done + 1);
+        let bar = ui.add(ProgressBar::new(done as f32 / all as f32).text(&text));
+        bar.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, &text));
+    }
+}
+
+/// Where the report's columns for White and Black are.
+pub(super) fn columns(width: f32) -> [f32; 2] {
+    [width * 0.5, width * 0.86]
+}
+
 /// The report: accuracy, and how many moves of each kind both sides made.
-fn summary(ui: &mut Ui, review: &Review, names: &[String; 2]) {
+pub(super) fn summary(ui: &mut Ui, review: &Review, names: &[String; 2]) {
     let width = ui.available_width();
-    let columns = [width * 0.5, width * 0.86];
+    let columns = columns(width);
     let strong = ui.visuals().strong_text_color();
     let row = |ui: &mut Ui, height: f32| ui.allocate_exact_size(vec2(width, height), Sense::hover()).0;
     let head = row(ui, 40.0);

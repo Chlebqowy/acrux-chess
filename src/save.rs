@@ -1,0 +1,274 @@
+//! The unfinished game on disk, so that closing the window doesn't lose it.
+
+use crate::game::Game;
+use crate::player::Seat;
+use crate::table::{Arrow, Entry, EntryKind, Table, Voice};
+use cozy_chess::Color;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The app's own folder for what it remembers.
+pub fn state_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+        Some(PathBuf::from(home).join(".local/state"))
+    })?;
+    Some(base.join("acrux-chess"))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    start: String,
+    /// In UCI, and whether the move was legal.
+    moves: Vec<(String, bool)>,
+    seats: [Seat; 2],
+    styles: [String; 2],
+    voice: Voice,
+    unchecked: bool,
+    stepping: bool,
+    log: Vec<SavedEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedEntry {
+    id: u64,
+    white: bool,
+    note: bool,
+    text: String,
+    about: Option<usize>,
+    arrows: Vec<SavedArrow>,
+    answered: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedArrow {
+    white: bool,
+    reply: bool,
+    from: String,
+    to: String,
+}
+
+fn color(white: bool) -> Color {
+    if white { Color::White } else { Color::Black }
+}
+
+impl From<&Entry> for SavedEntry {
+    fn from(e: &Entry) -> Self {
+        let arrow = |a: &Arrow| SavedArrow {
+            white: a.side == Color::White,
+            reply: a.reply,
+            from: a.from.to_string(),
+            to: a.to.to_string(),
+        };
+        Self {
+            id: e.id,
+            white: e.from == Color::White,
+            note: e.kind == EntryKind::Note,
+            text: e.text.clone(),
+            about: e.about,
+            arrows: e.arrows.iter().map(arrow).collect(),
+            answered: e.answered,
+        }
+    }
+}
+
+impl From<SavedEntry> for Entry {
+    fn from(e: SavedEntry) -> Self {
+        let arrow = |a: SavedArrow| {
+            Some(Arrow { side: color(a.white), reply: a.reply, from: a.from.parse().ok()?, to: a.to.parse().ok()? })
+        };
+        Self {
+            id: e.id,
+            from: color(e.white),
+            kind: if e.note { EntryKind::Note } else { EntryKind::Said },
+            text: e.text,
+            about: e.about,
+            arrows: e.arrows.into_iter().filter_map(arrow).collect(),
+            answered: e.answered,
+        }
+    }
+}
+
+/// What tells whether there is anything new to save.
+#[derive(PartialEq)]
+struct Mark {
+    start: String,
+    moves: usize,
+    position: String,
+    over: bool,
+    seats: [Seat; 2],
+    styles: [String; 2],
+    rules: (Voice, bool, bool),
+    said: (usize, Option<u64>, usize),
+}
+
+impl Mark {
+    fn of(t: &Table) -> Self {
+        let log = t.log();
+        Self {
+            start: t.game.start().to_string(),
+            moves: t.game.moves().len(),
+            position: t.game.fen(),
+            over: t.game.outcome().is_some(),
+            seats: Color::ALL.map(|c| t.seat(c).clone()),
+            styles: Color::ALL.map(|c| t.style(c).to_owned()),
+            rules: (t.voice(), t.unchecked(), t.stepping),
+            said: (log.len(), log.iter().map(|e| e.id).max(), log.iter().filter(|e| e.answered).count()),
+        }
+    }
+}
+
+pub struct Keeper {
+    path: PathBuf,
+    kept: Option<Mark>,
+}
+
+impl Keeper {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, kept: None }
+    }
+
+    /// Continues the saved game, if there is one. Its players start with the next move.
+    pub fn restore(&mut self, table: &mut Table) -> Result<bool, String> {
+        let Ok(text) = std::fs::read_to_string(&self.path) else { return Ok(false) };
+        match load(&text) {
+            Ok((game, saved)) => {
+                let log = saved.log.into_iter().map(Entry::from).collect();
+                table.resume(game, saved.seats, saved.styles, log);
+                table.set_voice(saved.voice);
+                table.set_unchecked(saved.unchecked);
+                table.stepping = saved.stepping;
+                table.paused = !table.has_human();
+                Ok(true)
+            }
+            Err(why) => {
+                // The next game takes its place, so keep it for a look.
+                let _ = std::fs::rename(&self.path, self.path.with_extension("unreadable.json"));
+                Err(format!("The last game couldn't be opened: {why}"))
+            }
+        }
+    }
+
+    /// Call it every frame. A game that is over, or hasn't begun, isn't kept.
+    pub fn keep(&mut self, table: &Table) -> Result<(), String> {
+        let mark = Mark::of(table);
+        if self.kept.as_ref() == Some(&mark) {
+            return Ok(());
+        }
+        let done = if mark.over || mark.moves == 0 {
+            match std::fs::remove_file(&self.path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            write(&self.path, table)
+        };
+        self.kept = Some(mark);
+        done.map_err(|e| format!("The game can't be saved: {e}"))
+    }
+}
+
+fn load(text: &str) -> Result<(Game, Saved), String> {
+    let saved: Saved = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut game = Game::from_fen(&saved.start)?;
+    for (mv, legal) in &saved.moves {
+        if *legal {
+            game.play(mv)?;
+        } else {
+            game.play_unchecked(mv)?;
+        }
+    }
+    Ok((game, saved))
+}
+
+fn write(path: &Path, table: &Table) -> std::io::Result<()> {
+    let saved = Saved {
+        start: table.game.start().to_string(),
+        moves: table.game.moves().iter().map(|m| (m.uci.clone(), m.legal)).collect(),
+        seats: Color::ALL.map(|c| table.seat(c).clone()),
+        styles: Color::ALL.map(|c| table.style(c).to_owned()),
+        voice: table.voice(),
+        unchecked: table.unchecked(),
+        stepping: table.stepping,
+        log: table.log().iter().map(SavedEntry::from).collect(),
+    };
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // Never half a file, even if the computer stops in between.
+    let new = path.with_extension("json.tmp");
+    std::fs::write(&new, serde_json::to_string(&saved)?)?;
+    std::fs::rename(new, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acrux::orbit::backend::BackendKind;
+    use std::sync::Arc;
+
+    fn table() -> Table {
+        let haiku = Seat::Agent { kind: BackendKind::Claude, model: Some("haiku".into()), effort: Some("low".into()) };
+        let engine = Seat::Engine { name: "E".into(), path: "/nonexistent".into(), millis: 50, elo: Some(1500) };
+        Table::new(haiku, engine, Arc::new(|| {})).unwrap()
+    }
+
+    #[test]
+    fn a_game_comes_back_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/game.json");
+        let mut t = table();
+        t.set_unchecked(true);
+        t.set_style(Color::White, "Gambits \"only\"".into());
+        t.stepping = false;
+        // Castling, en passant, a promotion and an illegal move, from a position with Black to move.
+        let mut game = Game::from_fen("r3k2r/2p4p/8/1P6/8/8/6pP/R3K3 b Qkq - 3 20").unwrap();
+        for mv in ["c7c5", "b5c6", "g2g1n", "e1c1", "e8g8"] {
+            game.play(mv).unwrap();
+        }
+        assert!(game.play_unchecked("h2h5").unwrap().is_some());
+        let entry = Entry {
+            id: 41,
+            from: Color::White,
+            kind: EntryKind::Said,
+            text: "Über alles!".into(),
+            about: Some(4),
+            arrows: vec![Arrow { side: Color::Black, reply: true, from: cozy_chess::Square::A1, to: cozy_chess::Square::H8 }],
+            answered: true,
+        };
+        t.resume(game, [t.seat(Color::White).clone(), t.seat(Color::Black).clone()], ["a".into(), String::new()], vec![entry]);
+        let mut keeper = Keeper::new(path.clone());
+        keeper.keep(&t).unwrap();
+
+        let mut back = Table::new(Seat::Human, Seat::Human, Arc::new(|| {})).unwrap();
+        assert_eq!(Keeper::new(path.clone()).restore(&mut back), Ok(true));
+        assert!(Mark::of(&back) == Mark::of(&t));
+        assert_eq!((back.game.movetext(), back.log()), (t.game.movetext(), t.log()));
+        assert_eq!(back.game.start(), t.game.start());
+        // Nothing runs before the user says so, and the hidden move ahead isn't in the file.
+        back.tick();
+        assert!(back.paused && back.waiting() && back.busy().is_none());
+
+        t.game.resign(Color::White);
+        keeper.keep(&t).unwrap();
+        assert!(!path.exists(), "a finished game isn't continued");
+        t.undo();
+        keeper.keep(&t).unwrap();
+        assert!(path.exists());
+        t.new_game(Game::default());
+        keeper.keep(&t).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_broken_file_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.json");
+        let mut t = table();
+        assert_eq!(Keeper::new(path.clone()).restore(&mut t), Ok(false));
+        std::fs::write(&path, "{").unwrap();
+        assert!(Keeper::new(path.clone()).restore(&mut t).is_err());
+        assert!(!path.exists() && path.with_extension("unreadable.json").exists());
+        assert!(t.game.moves().is_empty());
+    }
+}

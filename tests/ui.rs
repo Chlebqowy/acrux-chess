@@ -169,8 +169,10 @@ fn reviews_a_finished_game() {
     for mv in ["Nf6", "Qxf7"] {
         h.state_mut().as_mut().unwrap().table.play_human(mv).unwrap();
     }
-    h.run_steps(3);
-    click(&mut h, &["Review"]);
+    h.run_steps(1);
+    assert!(h.query_by_label("Play again").is_none(), "the mate is seen first");
+    h.run_steps(10);
+    h.get_by_label("Checkmate, White wins");
     let started = std::time::Instant::now();
     while !h.state().as_ref().unwrap().review.as_ref().unwrap().done() {
         assert!(started.elapsed().as_secs() < 40, "{:?}", h.state().as_ref().unwrap().review.as_ref().unwrap().trouble);
@@ -179,6 +181,10 @@ fn reviews_a_finished_game() {
     }
     use acrux_chess::review::Verdict;
     use cozy_chess::Color::{Black, White};
+    h.run_steps(5);
+    h.get_by_label("Blunder: White 0, Black 1");
+    shot(&mut h, "end");
+    click(&mut h, &["Game review"]);
     h.key_press(egui::Key::ArrowLeft);
     h.run_steps(20);
     shot(&mut h, "review");
@@ -190,8 +196,18 @@ fn reviews_a_finished_game() {
     assert_eq!((review.count(Black, Verdict::Blunder), review.count(White, Verdict::Blunder)), (1, 0));
     assert!(review.accuracy(White).unwrap() > review.accuracy(Black).unwrap());
     click(&mut h, &["Close"]);
-    assert!(h.state().as_ref().unwrap().review.is_none());
+    h.run_steps(10);
+    assert!(h.query_by_label("Play again").is_none(), "once is enough");
     assert_eq!(game(&h).moves().len(), 7);
+    // Another end gets its own card and review.
+    h.state_mut().as_mut().unwrap().table.undo();
+    h.run_steps(3);
+    assert!(h.state().as_ref().unwrap().review.is_none());
+    h.state_mut().as_mut().unwrap().table.game.resign(White);
+    h.run_steps(12);
+    h.get_by_label("White resigned, Black wins");
+    click(&mut h, &["Play again"]);
+    assert!(game(&h).moves().is_empty() && h.state().as_ref().unwrap().review.is_none());
 }
 
 #[test]
@@ -313,4 +329,22 @@ fn agents_have_an_effort_and_a_playstyle() {
     shot(&mut h, "settings");
     click(&mut h, &["Dismiss"]);
     assert!(h.query_by_label("Claude Code 5-hour usage at 93%").is_none());
+}
+
+#[test]
+fn an_unfinished_game_survives_closing_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game.json");
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_game(path.clone());
+    click(&mut h, &["e2 White pawn", "e4"]);
+    drop(h);
+    let mut h = window(Seat::Human, Seat::agent(BackendKind::Claude));
+    h.state_mut().as_mut().unwrap().keep_game(path.clone());
+    h.run_steps(3);
+    assert_eq!(game(&h).movetext(), "1. e4");
+    // The players come back with it, so no agent is asked here.
+    assert!(h.query_by_label("Send").is_none());
+    click(&mut h, &["e7 Black pawn", "e5", "New game"]);
+    assert!(!path.exists());
 }

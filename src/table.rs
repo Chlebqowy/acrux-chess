@@ -34,7 +34,7 @@ pub struct Entry {
     /// Its ideas on the board, checked against the position after that move.
     pub arrows: Vec<Arrow>,
     /// `false` for a person's message until the agent has reacted to it.
-    answered: bool,
+    pub(crate) answered: bool,
 }
 
 /// An idea to draw on the board.
@@ -49,7 +49,7 @@ pub struct Arrow {
 }
 
 /// Which model speaks for the engines in a game without a person.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Voice {
     /// The model it plays against, in a session of its own; without one, the first that is installed.
     #[default]
@@ -376,6 +376,19 @@ impl Table {
         self.log.clear();
         self.paused = false;
         self.game = game;
+    }
+
+    /// Takes over a game that was saved, with its players and what was said.
+    pub fn resume(&mut self, game: Game, seats: [Seat; 2], styles: [String; 2], log: Vec<Entry>) {
+        self.new_game(game);
+        (self.seats, self.styles) = (seats, styles);
+        self.next_id = self.next_id.max(log.iter().map(|e| e.id + 1).max().unwrap_or(1));
+        self.log = log;
+    }
+
+    /// Whether illegal moves were allowed, which only counts without a person.
+    pub fn unchecked(&self) -> bool {
+        self.unchecked
     }
 
     /// Drops the awaited answer, and with it the player that was working on it.

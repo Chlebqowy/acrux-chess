@@ -4,14 +4,17 @@
 //! * [`prompt`]: what agents are told, and how their answers are read.
 //! * [`player`]: the workers behind agents (Acrux's backends) and engines (UCI).
 //! * [`review`]: an engine's judgement of a game's moves.
+//! * [`save`]: keeps the unfinished game on disk.
 //! * [`speech`]: reads comments aloud, with Kokoro.
 //! * [`table`]: the referee between them.
 //! * [`ui`]: the window.
+//! * [`usage`]: how much of their plans the agents have used.
 
 pub mod game;
 pub mod player;
 pub mod prompt;
 pub mod review;
+pub mod save;
 pub mod speech;
 pub mod table;
 pub mod ui;

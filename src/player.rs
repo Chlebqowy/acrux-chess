@@ -11,7 +11,7 @@ use tokio::runtime::Runtime;
 pub mod agent;
 pub mod engine;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Seat {
     Human,
     /// `None` leaves the choice of model or effort to the agent's own settings.

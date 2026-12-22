@@ -117,12 +117,7 @@ fn report_models(kind: BackendKind, models: Vec<ModelOption>, reporter: &Reporte
 
 /// A folder of their own to run in, so no project's files or instructions reach the player.
 fn table_dir() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).context("No home folder")?;
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(home).join(".local/state"));
-    let dir = base.join("acrux-chess/table");
+    let dir = crate::save::state_dir().context("No home folder")?.join("table");
     std::fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
     Ok(dir)
 }

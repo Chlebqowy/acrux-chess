@@ -25,6 +25,8 @@ const CHECK: Color32 = Color32::from_rgba_premultiplied(0xa8, 0x3c, 0x3c, 0xb8);
 
 #[derive(Default)]
 pub struct BoardView {
+    /// Where the squares were drawn last.
+    pub(super) squares: Option<Rect>,
     pub flipped: bool,
     picked: Option<Square>,
     dragging: bool,
@@ -82,6 +84,7 @@ impl BoardView {
         let area = ui.available_rect_before_wrap();
         let cell = ((area.width().min(area.height()) - 16.0) / 8.0).floor().max(24.0);
         let board = Rect::from_center_size(area.center().round(), Vec2::splat(cell * 8.0));
+        self.squares = Some(board);
         let flipped = self.flipped;
         let rect_of = |square: Square| {
             let (x, y) = (square.file() as usize, 7 - square.rank() as usize);

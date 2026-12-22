@@ -66,6 +66,26 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    pub fn winner(self) -> Option<Color> {
+        match self {
+            Self::Checkmate { winner } | Self::Resignation { winner } | Self::KingLost { winner } => Some(winner),
+            _ => None,
+        }
+    }
+
+    /// Goes with "White wins" or "Draw".
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Checkmate { .. } => "by checkmate",
+            Self::Resignation { .. } => "by resignation",
+            Self::KingLost { .. } => "by taking the king",
+            Self::Stalemate => "by stalemate",
+            Self::Threefold => "by threefold repetition",
+            Self::FiftyMoves => "by the fifty-move rule",
+            Self::DeadPosition => "neither side can checkmate",
+        }
+    }
+
     pub fn score(self) -> &'static str {
         match self {
             Self::Checkmate { winner } | Self::Resignation { winner } | Self::KingLost { winner } => match winner {

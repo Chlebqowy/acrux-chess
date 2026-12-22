@@ -40,6 +40,12 @@ an agent's plan for a move you may never ask for; at the usage limit it stops.
 **Effort and playstyle** are set for each agent in its card. Effort depends on the agent and model. The playstyle goes
 along with every request for a move, so a change counts from the next one; the opponent isn't told.
 
+**Saved game.** A game that hasn't ended is saved after every move, with its players, their settings and the chat, and
+continues when the app starts again (`~/.local/state/acrux-chess/game.json`).
+
+**The end.** A card over the board shows the result, both sides' accuracy and how many moves of each kind they made. An
+engine rates the moves as soon as the game ends, if the live review hasn't already.
+
 **Usage.** A warning appears when an agent in the game has used 90 % of its 5-hour or weekly limit, or has reached it.
 The readings come from Acrux's tracker and are shared with Acrux.
 

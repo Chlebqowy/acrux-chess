@@ -4,6 +4,7 @@ use acrux::orbit::usage::UsageNotice;
 use crate::game::Game;
 use crate::player::{Seat, agent, engine};
 use crate::review::Review;
+use crate::save::{Keeper, state_dir};
 use crate::table::Table;
 use cozy_chess::Color;
 use egui::containers::menu::MenuButton;
@@ -14,6 +15,7 @@ use std::sync::{Arc, mpsc};
 mod art;
 pub mod board;
 mod chat;
+mod end;
 pub mod look;
 mod review;
 mod seats;
@@ -47,6 +49,9 @@ pub struct ChessApp {
     loose: bool,
     /// Show the players' ideas as arrows.
     arrows: bool,
+    end: end::End,
+    /// Where the unfinished game is kept. `None` in tests.
+    keeper: Option<Keeper>,
     pub speech: speech::Speech,
     /// Off in tests, which mustn't ask anyone's account.
     track_usage: bool,
@@ -74,6 +79,9 @@ impl ChessApp {
         let mut app = Self::with_players(ctx, Seat::Human, opponent, engines, agents)?;
         app.track_usage = true;
         app.table.load_models();
+        if let Some(folder) = state_dir() {
+            app.keep_game(folder.join("game.json"));
+        }
         Ok(app)
     }
 
@@ -101,6 +109,8 @@ impl ChessApp {
             live: false,
             loose: false,
             arrows: true,
+            end: end::End::default(),
+            keeper: None,
             speech: speech::Speech::default(),
             track_usage: false,
             notices: Vec::new(),
@@ -108,6 +118,30 @@ impl ChessApp {
             styles: Default::default(),
             picked: mpsc::channel(),
         })
+    }
+
+    /// Continues the game saved in this file, and saves the current one there from now on.
+    pub fn keep_game(&mut self, path: PathBuf) {
+        let mut keeper = Keeper::new(path);
+        match keeper.restore(&mut self.table) {
+            Ok(true) => {
+                self.loose = self.table.unchecked();
+                self.styles = Color::ALL.map(|c| self.table.style(c).to_owned());
+                // One that was picked by hand.
+                for side in Color::ALL {
+                    if let Seat::Engine { name, path, .. } = self.table.seat(side)
+                        && !self.engines.iter().any(|e| e.path == *path)
+                    {
+                        self.engines.push(engine::Found { name: name.clone(), path: path.clone() });
+                    }
+                }
+                // A person who has Black sits at the bottom.
+                self.board.flipped = *self.table.seat(Color::White) != Seat::Human && *self.table.seat(Color::Black) == Seat::Human;
+            }
+            Ok(false) => {}
+            Err(why) => self.message = Some(why),
+        }
+        self.keeper = Some(keeper);
     }
 
     fn status(&self, ui: &mut Ui) {
@@ -305,6 +339,10 @@ impl ChessApp {
         }
         self.read_aloud();
         self.table.tick();
+        if let Some(Err(why)) = self.keeper.as_mut().map(|k| k.keep(&self.table)) {
+            self.message = Some(why);
+        }
+        self.follow_end(ui.ctx());
         self.follow_review(ui.ctx());
         if self.reviewing {
             self.show_review(ui);
@@ -335,6 +373,7 @@ impl ChessApp {
                 // The opponent is asked in the next frame.
                 ui.ctx().request_repaint();
             }
+            self.show_end(ui);
         });
     }
 }
