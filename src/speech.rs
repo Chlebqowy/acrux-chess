@@ -60,6 +60,24 @@ impl Blend {
         let part = if total > 0.0 { self.0[n].1 / total } else { 1.0 / self.0.len() as f32 };
         (part * 100.0).round() as u32
     }
+
+    /// Gives part `n` this many percent. The others share the rest as they did before.
+    pub fn set_percent(&mut self, n: usize, percent: u32) {
+        let percent = percent.min(100) as f32;
+        let others: f32 = self.0.iter().enumerate().filter(|(i, _)| *i != n).map(|(_, (_, share))| share).sum();
+        let count = self.0.len().saturating_sub(1).max(1) as f32;
+        for (i, (_, share)) in self.0.iter_mut().enumerate() {
+            let part = if others > 0.0 { *share / others } else { 1.0 / count };
+            *share = if i == n { percent } else { part * (100.0 - percent) };
+        }
+    }
+
+    /// Mixes in another voice, as strong as the others are on average.
+    pub fn add(&mut self, voice: &str) {
+        let total: f32 = self.0.iter().map(|(_, share)| share).sum();
+        let share = if total > 0.0 { total / self.0.len() as f32 } else { 1.0 };
+        self.0.push((voice.to_owned(), share));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -501,6 +519,24 @@ mod tests {
         assert_eq!((blend.percent(1), blend.parts()), (100, vec![("bm_george".to_owned(), 0.3)]));
         blend.0[1].1 = 0.0;
         assert_eq!((blend.percent(0), blend.parts().len()), (50, 2));
+    }
+
+    #[test]
+    fn exact_shares() {
+        let mut blend = Blend::of("af_heart");
+        blend.add("bm_george");
+        blend.add("am_fenrir");
+        let shown = |b: &Blend| (0..b.0.len()).map(|n| b.percent(n)).collect::<Vec<_>>();
+        assert_eq!(shown(&blend), [33, 33, 33]);
+        blend.set_percent(0, 50);
+        assert_eq!(shown(&blend), [50, 25, 25]);
+        blend.set_percent(1, 40);
+        assert_eq!(shown(&blend), [40, 40, 20]);
+        // From nothing, the others get the same.
+        blend.set_percent(2, 100);
+        assert_eq!(shown(&blend), [0, 0, 100]);
+        blend.set_percent(2, 60);
+        assert_eq!(shown(&blend), [20, 20, 60]);
     }
 
     #[test]

@@ -655,8 +655,22 @@ fn changes_voices_in_the_menu() {
     h.run_steps(20);
     click(&mut h, &["Nova, American, female"]);
     assert_eq!(names(&voices(&h)[1]), ["af_nova"]);
-    click(&mut h, &["Blend White's voice"]);
-    assert_eq!(voices(&h)[0].len(), 2);
+    click(&mut h, &["+ Blend another voice into White's", "+ Blend another voice into White's"]);
+    assert_eq!(voices(&h)[0].len(), 3);
+    // An exact share, typed in.
+    let number = h.get_all_by_role(egui::accesskit::Role::SpinButton).next().unwrap().rect().center();
+    h.hover_at(number);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: number, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.run_steps(2);
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("70".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let blend = h.state().as_ref().unwrap().speech.voices[0].clone();
+    assert_eq!([0, 1, 2].map(|n| blend.percent(n)), [70, 15, 15]);
     shot(&mut h, "voices-blend");
     assert!(h.query_by_label("Read comments aloud").is_some());
 }

@@ -205,11 +205,11 @@ fn is_spoken(kind: EntryKind) -> bool {
 
 /// The voices of one side, each with its share if there are several.
 fn blend_menu(ui: &mut Ui, side: Color, blend: &mut Blend, known: &[String], on: bool) {
-    let mut gone = None;
+    let (mut gone, mut set) = (None, None);
     let several = blend.0.len() > 1;
     for n in 0..blend.0.len() {
-        let percent = blend.percent(n);
-        let (voice, share) = &mut blend.0[n];
+        let mut percent = blend.percent(n);
+        let voice = &mut blend.0[n].0;
         ui.horizontal(|ui| {
             let title = if n == 0 { color_name(side) } else { "with" };
             ui.add_sized([38.0, 20.0], egui::Label::new(title));
@@ -231,25 +231,30 @@ fn blend_menu(ui: &mut Ui, side: Color, blend: &mut Blend, known: &[String], on:
             });
             if several {
                 ui.spacing_mut().slider_width = 80.0;
-                ui.add(Slider::new(share, 0.0..=1.0).show_value(false)).on_hover_text("How much of this voice is heard");
-                ui.add_sized([34.0, 20.0], egui::Label::new(format!("{percent}%")));
+                let slider = ui.add(Slider::new(&mut percent, 0..=100).suffix("%"));
+                if slider.on_hover_text("How much of this voice is heard. Click the number to type it").changed() {
+                    set = Some((n, percent));
+                }
                 if ui.small_button("×").on_hover_text("Take this voice out").clicked() {
                     gone = Some(n);
                 }
             }
         });
     }
+    if let Some((n, percent)) = set {
+        blend.set_percent(n, percent);
+    }
     if let Some(n) = gone {
         blend.0.remove(n);
     }
     // Something other than what is in it already.
     let other = known.iter().find(|name| blend.0.iter().all(|(n, _)| n != *name));
-    let more = ui.add_enabled(blend.0.len() < Blend::MOST && other.is_some(), Button::new(format!("Blend {}'s voice", color_name(side))));
+    let more = ui.add_enabled(blend.0.len() < Blend::MOST && other.is_some(), Button::new(format!("+ Blend another voice into {}'s", color_name(side))));
     let why = if known.is_empty() { "Turn speech on first" } else { "Four voices are the most" };
-    if more.on_hover_text("Mixes another voice into it").on_disabled_hover_text(why).clicked()
+    if more.on_hover_text("Up to four voices, each with its share in percent").on_disabled_hover_text(why).clicked()
         && let Some(name) = other
     {
-        blend.0.push((name.clone(), 1.0));
+        blend.add(name);
     }
 }
 
