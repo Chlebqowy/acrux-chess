@@ -137,7 +137,7 @@ fn shows_material() {
     }
     h.run_steps(3);
     h.get_by_label("White has taken: queen, bishop, pawn; ahead by 11");
-    h.get_by_label("Black has taken: pawn, pawn");
+    h.get_by_label("Black has taken: pawn, pawn; behind by 11");
     shot(&mut h, "material");
 }
 

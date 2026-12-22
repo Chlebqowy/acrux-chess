@@ -216,7 +216,7 @@ pub(super) fn avatar(ui: &mut Ui, seat: &Seat, side: Color, size: f32) {
     ui.painter().circle(dot, radius, fill, Stroke::new(size * 0.05, if side == Color::White { OUTLINE } else { WHITE }));
 }
 
-/// The pieces `side` has taken and its lead in points.
+/// The pieces `side` has taken, and by how many points it leads or is behind.
 fn material(ui: &mut Ui, game: &Game, side: Color) {
     const SIZE: f32 = 16.0;
     let (taken, lead) = (game.taken(side), game.lead(side));
@@ -243,16 +243,20 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
             paint_piece(ui.painter(), Rect::from_min_size(row.min + vec2(x, 0.0), Vec2::splat(SIZE)), piece, !side);
         }
     }
-    if lead > 0 {
+    if lead != 0 {
         let font = TextStyle::Small.resolve(ui.style());
-        let color = ui.visuals().strong_text_color();
-        ui.painter().text(egui::pos2(end, row.center().y), Align2::LEFT_CENTER, format!("+{lead}"), font, color);
+        let color = if lead > 0 { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+        ui.painter().text(egui::pos2(end, row.center().y), Align2::LEFT_CENTER, format!("{lead:+}"), font, color);
     }
 }
 
 fn describe(side: Color, taken: &[cozy_chess::Piece], lead: i32) -> String {
     let list: Vec<_> = taken.iter().map(|p| piece_name(*p)).collect();
     let list = if list.is_empty() { "nothing".to_owned() } else { list.join(", ") };
-    let ahead = if lead > 0 { format!("; ahead by {lead}") } else { String::new() };
+    let ahead = match lead {
+        0 => String::new(),
+        1.. => format!("; ahead by {lead}"),
+        _ => format!("; behind by {}", -lead),
+    };
     format!("{} has taken: {list}{ahead}", color_name(side))
 }
