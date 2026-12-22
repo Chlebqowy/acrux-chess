@@ -151,8 +151,7 @@ pub(super) fn moves(ui: &mut Ui, game: &Game, review: Option<&Review>, current: 
 }
 
 fn tile(ui: &Ui, game: &Game, review: Option<&Review>, ply: usize, rect: Rect, current: bool) -> egui::Response {
-    let sense = if review.is_some() { Sense::click() } else { Sense::hover() };
-    let response = ui.interact(rect, ui.scope_id().with(("tile", ply)), sense);
+    let response = ui.interact(rect, ui.scope_id().with(("tile", ply)), Sense::click());
     let san = &game.moves()[ply - 1].shown;
     let verdict = review.and_then(|r| r.judged[ply - 1].as_ref()).map(|j| j.verdict);
     response.widget_info(|| {

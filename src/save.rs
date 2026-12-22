@@ -36,13 +36,15 @@ pub struct Settings {
     pub own_voices: BTreeMap<String, Blend>,
     pub speed: f32,
     pub volume: f32,
+    /// Read only what is said about interesting moves.
+    pub interesting: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let voices = ["am_fenrir", "bm_george"].map(Blend::of);
         Self { knight: Knight::default(), snap: false, flipped: None, arrows: true, live: false,
-            commentary: Default::default(), discussion: true, voices, own_voices: BTreeMap::new(), speed: 1.1, volume: 1.0 }
+            commentary: Default::default(), discussion: true, voices, own_voices: BTreeMap::new(), speed: 1.1, volume: 1.0, interesting: true }
     }
 }
 

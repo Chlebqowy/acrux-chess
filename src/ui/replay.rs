@@ -6,13 +6,17 @@ use super::files::Filed;
 use super::look;
 use super::review::{bar, graph, keys, notes, steps};
 use super::seats::avatar;
-use super::speech::say_with;
+use super::speech::{is_interesting, say_with};
 use super::{ChessApp, backdrop, chat, side_panel, tiles};
 use crate::game::color_name;
 use crate::pgn::{self, By, Record};
+use crate::player::Seat;
+use crate::table::Commentary;
 use cozy_chess::Color;
 use egui::{Align, Button, CentralPanel, Label, Layout, OpenUrl, Panel, RichText, ScrollArea, Ui};
 
+/// Between moves that go on by themselves, in seconds.
+const PAUSE: f64 = 1.0;
 const CHESS_COM: &str = "https://www.chess.com/analysis";
 
 impl ChessApp {
@@ -93,7 +97,54 @@ impl ChessApp {
         self.speech.stop();
         self.board.clear();
         self.message = None;
+        self.history = false;
+        self.playing = None;
         self.replayed = Some(record);
+    }
+
+    /// Goes through the game on the board, beginning after `ply` moves. It stays as it is.
+    pub(super) fn open_history(&mut self, ply: usize) {
+        let last = self.table.game.moves().len();
+        match pgn::record(&self.table, self.review.as_ref()) {
+            Ok(mut record) => {
+                record.review.ply = ply.min(last);
+                // The end was read when it was played.
+                let read = ply < last;
+                self.replay(record);
+                self.history = true;
+                if let Some(record) = self.replayed.take() {
+                    if read {
+                        self.read_remarks(&record);
+                    }
+                    self.replayed = Some(record);
+                }
+            }
+            Err(why) => self.message = Some(format!("The history can't be shown: {why}")),
+        }
+    }
+
+    /// Ratings can still be coming in while one looks back.
+    fn follow_ratings(&self, record: &mut Record) {
+        let Some(review) = self.review.as_ref().filter(|r| self.history && r.positions.len() == record.review.positions.len()) else { return };
+        let count = |r: &crate::review::Review| (r.judged.iter().flatten().count(), r.evals.iter().flatten().count());
+        if count(review) != count(&record.review) && review.is_of(&record.game) {
+            (record.review.judged, record.review.evals) = (review.judged.clone(), review.evals.clone());
+        }
+    }
+
+    /// Goes on to the next move once everything about this one has been read.
+    fn play_on(&mut self, ui: &Ui, record: &mut Record) {
+        let Some(since) = self.playing else { return };
+        let now = ui.input(|i| i.time);
+        if self.speech.open() > 0 {
+            self.playing = Some(now);
+        } else if record.review.ply + 1 >= record.review.positions.len() {
+            self.playing = None;
+        } else if now - since >= PAUSE {
+            record.review.ply += 1;
+            self.playing = Some(now);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     /// The game from a file that is shown.
@@ -103,23 +154,29 @@ impl ChessApp {
 
     pub(super) fn show_replay(&mut self, ui: &mut Ui) {
         let Some(mut record) = self.replayed.take() else { return };
+        self.follow_ratings(&mut record);
+        let before = record.review.ply;
+        keys(ui, &mut record.review);
+        self.play_on(ui, &mut record);
         if self.chat_fullscreen && !record.remarks.is_empty() {
             CentralPanel::default().frame(backdrop()).show(ui, |ui| {
                 conversation(ui, &record, &mut self.chat_fullscreen);
             });
+            if record.review.ply != before {
+                self.read_remarks(&record);
+            }
             self.replayed = Some(record);
             return;
         }
         self.chat_fullscreen = false;
-        keys(ui, &mut record.review);
         let shown = record.review.ply;
         let rated = record.is_rated();
         let known = record.review.evals.iter().any(Option::is_some);
-        let mut open = true;
+        let (mut open, mut play) = (true, false);
 
         side_panel("replay", ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Saved game");
+                ui.heading(if self.history { "History" } else { "Saved game" });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     open = !ui.button("Close").clicked();
                     if ui.button("Flip").clicked() {
@@ -146,6 +203,21 @@ impl ChessApp {
                 graph(ui, &mut record.review, 64.0);
             }
             steps(ui, &mut record.review);
+            ui.horizontal(|ui| {
+                let label = if self.playing.is_some() { "Pause" } else { "Play" };
+                if ui.button(label).on_hover_text("Goes on by itself and waits for what is read aloud").clicked() {
+                    if self.playing.take().is_some() {
+                        self.speech.stop();
+                    } else {
+                        if record.review.ply + 1 >= record.review.positions.len() {
+                            record.review.ply = 0;
+                        }
+                        self.playing = Some(ui.input(|i| i.time));
+                        play = true;
+                    }
+                }
+                self.speech_chip(ui);
+            });
             let said = !record.remarks.is_empty();
             let height = if said { 118.0 } else { ui.available_height() };
             if let Some(ply) = tiles::moves(ui, &record.game, Some(&record.review), shown, height).filter(|_| record.review.ply == shown) {
@@ -171,28 +243,37 @@ impl ChessApp {
             self.board.show(ui, &record.review.positions[shown], false);
         });
         let now = record.review.ply;
-        if now != shown {
-            self.read_remarks(&record, shown, now);
+        if now != before || play {
+            self.read_remarks(&record);
             ui.ctx().request_repaint();
         }
         if open {
             self.replayed = Some(record);
         } else {
             self.speech.stop();
+            self.history = false;
+            self.playing = None;
             self.board.notes = Notes::default();
         }
     }
 
-    /// Reads what belongs to a move aloud when someone steps to it, but not everything that is skipped.
-    fn read_remarks(&mut self, record: &Record, before: usize, now: usize) {
+    /// Reads what belongs to the move that is shown, but not what was skipped on the way there.
+    fn read_remarks(&mut self, record: &Record) {
         self.speech.stop();
-        if now != before + 1 {
-            return;
-        }
+        let now = record.review.ply;
+        // With a person it is a chat; and where the players choose what to comment on, they have chosen.
+        let choose = self.speech.interesting && !record.seats.contains(&Seat::Human)
+            && !(self.history && self.table.conversation().0 != Commentary::All);
+        let quiet = choose && !is_interesting(&record.game, now, Some(&record.review));
         let voices = self.speech.heard(&[0, 1].map(|n| record.seats[n].player()));
         // What was said before the first move goes with it.
-        for remark in record.remarks.iter().filter(|r| r.ply == now || (now == 1 && r.ply == 0)) {
-            if let By::Player(side) | By::ToOpponent(side) = remark.by {
+        for remark in record.remarks.iter().filter(|r| now > 0 && (r.ply == now || (now == 1 && r.ply == 0))) {
+            if quiet && matches!(remark.by, By::Player(_)) {
+                continue;
+            }
+            if let By::Player(side) | By::ToOpponent(side) = remark.by
+                && record.seats[side as usize] != Seat::Human
+            {
                 say_with(&self.speech, &remark.text, record.game.start().kinds(), &voices[side as usize]);
             }
         }
@@ -207,7 +288,7 @@ fn conversation(ui: &mut Ui, record: &Record, fullscreen: &mut bool) {
 
 /// Everything up to this move.
 fn remarks(ui: &mut Ui, record: &Record, ply: usize) {
-    for remark in record.remarks.iter().filter(|r| r.ply <= ply) {
+    for remark in record.remarks.iter().filter(|r| r.ply <= ply && !r.text.is_empty()) {
         let mv = remark.ply.checked_sub(1).map(|n| record.game.moves()[n].shown.as_str());
         let bubble = |ui: &mut Ui, side: Color, about: Option<&str>| {
             chat::bubble(ui, &record.seats[side as usize], &record.names[side as usize], side, about, RichText::new(&remark.text));

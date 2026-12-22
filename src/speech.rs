@@ -1,13 +1,12 @@
 //! Reads the players' comments aloud with Kokoro, on this computer. Kokoro is a Python program, so a
-//! small helper (`speech.py`) stays open and turns one sentence at a time into a WAV file; the next
-//! sentence is made while the last one plays.
+//! small helper (`speech.py`) stays open and turns one sentence at a time into a sound file; the next
+//! sentence is made while the last one plays. The files are kept for the next time it is read.
 
 use crate::game::Kind;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -119,12 +118,13 @@ impl Drop for Speaker {
 }
 
 impl Speaker {
-    pub fn start(rt: &tokio::runtime::Handle, kokoro: Kokoro, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    /// The sounds are kept in the folder `cache`, or until the end if there is none.
+    pub fn start(rt: &tokio::runtime::Handle, kokoro: Kokoro, cache: Option<PathBuf>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (jobs, queue) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::default());
         let state = Arc::clone(&shared);
         let task = rt.spawn(async move {
-            if let Err(error) = run(&kokoro, queue, &state, &wake).await {
+            if let Err(error) = run(&kokoro, cache, queue, &state, &wake).await {
                 *lock(&state.trouble) = Some(format!("Can't read aloud: {error:#}"));
                 state.open.store(0, Ordering::Release);
                 wake();
@@ -184,49 +184,39 @@ struct Clip {
 
 async fn run(
     kokoro: &Kokoro,
+    cache: Option<PathBuf>,
     mut queue: mpsc::UnboundedReceiver<Job>,
     shared: &Arc<Shared>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Result<()> {
+    // Of these, only ffplay is sure to play MP3.
+    let usable = |name: &str| if encoder().is_some() { name == "ffplay" } else { acrux::orbit::agents::find_on_path(name).is_some() };
     let (player, arguments) = PLAYERS
         .into_iter()
-        .find(|(name, _)| acrux::orbit::agents::find_on_path(name).is_some())
+        .find(|(name, _)| usable(name))
         .context("No program to play sound (pw-play, paplay, aplay or ffplay)")?;
-    let folder = tempfile::Builder::new().prefix("acrux-chess-").tempdir()?;
-    let mut helper = Helper::start(kokoro, folder.path()).await?;
-    *lock(&shared.voices) = std::mem::take(&mut helper.voices);
+    let mut studio = Studio::open(kokoro, cache).await?;
+    *lock(&shared.voices) = std::mem::take(&mut studio.helper.voices);
     wake();
 
     let (clips, mut ready) = mpsc::channel::<Clip>(64);
     let make = async {
-        // Sounds made in advance. They are deleted after playing, or here if they never were.
-        let mut kept: HashMap<(String, String), PathBuf> = HashMap::new();
         while let Some(job) = queue.recv().await {
-            let key = |sentence: &str| (sentence.to_owned(), format!("{:?}", job.style));
+            let sentences = sentences(&job.text);
             if job.prepare {
-                if kept.len() > 30 {
-                    kept.drain().for_each(|(_, file)| drop(std::fs::remove_file(file)));
-                }
-                for sentence in sentences(&job.text) {
+                for sentence in sentences {
                     // Whatever is to be said now goes first.
                     if !queue.is_empty() {
                         break;
                     }
-                    if let Entry::Vacant(slot) = kept.entry(key(&sentence)) {
-                        slot.insert(helper.speak(&sentence, &job.style).await?);
-                    }
+                    studio.clip(&sentence, &job.style).await?;
                 }
                 continue;
             }
-            let sentences = sentences(&job.text);
             let count = sentences.len();
             for (n, sentence) in sentences.into_iter().enumerate() {
                 let current = shared.round.load(Ordering::Acquire) == job.round;
-                let file = match kept.remove(&key(&sentence)) {
-                    Some(file) => Some(file),
-                    None if current => Some(helper.speak(&sentence, &job.style).await?),
-                    None => None,
-                };
+                let file = if current { Some(studio.clip(&sentence, &job.style).await?) } else { None };
                 if clips.send(Clip { file, round: job.round, last: n + 1 == count }).await.is_err() {
                     return Ok(());
                 }
@@ -261,7 +251,6 @@ async fn run(
                         () = &mut hush => { let _ = sound.kill().await; }
                     }
                 }
-                let _ = std::fs::remove_file(file);
             }
             if clip.last {
                 shared.open.fetch_sub(1, Ordering::AcqRel);
@@ -271,6 +260,102 @@ async fn run(
         Ok::<_, anyhow::Error>(())
     };
     tokio::try_join!(make, play)?;
+    Ok(())
+}
+
+/// About 35 hours of MP3.
+const MOST_KEPT: u64 = 1 << 30;
+
+/// `ffmpeg`, if what it makes can be played too.
+fn encoder() -> Option<PathBuf> {
+    let find = acrux::orbit::agents::find_on_path;
+    find("ffplay").and_then(|_| find("ffmpeg"))
+}
+
+/// Makes sounds and keeps them, so that nothing has to be made twice.
+struct Studio {
+    helper: Helper,
+    /// Where the finished ones are.
+    folder: PathBuf,
+    encoder: Option<PathBuf>,
+    /// Where Kokoro puts them first.
+    _raw: tempfile::TempDir,
+}
+
+impl Studio {
+    async fn open(kokoro: &Kokoro, cache: Option<PathBuf>) -> Result<Self> {
+        let raw = tempfile::Builder::new().prefix("acrux-chess-").tempdir()?;
+        let folder = cache.unwrap_or_else(|| raw.path().join("kept"));
+        std::fs::create_dir_all(&folder).with_context(|| format!("Can't create {}", folder.display()))?;
+        prune(&folder, MOST_KEPT);
+        let helper = Helper::start(kokoro, raw.path()).await?;
+        Ok(Self { helper, folder, encoder: encoder(), _raw: raw })
+    }
+
+    /// The file for one sentence, made now if it isn't there yet.
+    async fn clip(&mut self, sentence: &str, style: &Style) -> Result<PathBuf> {
+        let name = clip_name(sentence, style);
+        let kept = |ending: &str| self.folder.join(format!("{name}.{ending}"));
+        if let Some(file) = ["mp3", "wav"].map(kept).into_iter().find(|f| f.is_file()) {
+            return Ok(file);
+        }
+        let raw = self.helper.speak(sentence, style).await?;
+        // Only whole files get their final name, also if the app is closed meanwhile.
+        let part = self.folder.join(format!("{name}.{}.part", std::process::id()));
+        let mut file = kept("wav");
+        if let Some(encoder) = &self.encoder {
+            let status = Command::new(encoder)
+                .args(["-loglevel", "error", "-nostdin", "-y", "-i"]).arg(&raw)
+                .args(["-codec:a", "libmp3lame", "-b:a", "64k", "-f", "mp3"]).arg(&part)
+                .stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true)
+                .status().await;
+            if status.is_ok_and(|s| s.success()) {
+                file = kept("mp3");
+            }
+        }
+        if file.extension().is_some_and(|e| e == "wav") {
+            std::fs::copy(&raw, &part).context("Can't keep the sound")?;
+        }
+        std::fs::rename(&part, &file).context("Can't keep the sound")?;
+        let _ = std::fs::remove_file(raw);
+        Ok(file)
+    }
+}
+
+/// The same for the same sentence in the same voice, whatever game it is said in.
+fn clip_name(sentence: &str, style: &Style) -> String {
+    let what = serde_json::json!([sentence, style.voice.parts(), style.speed, style.volume]).to_string();
+    Sha256::digest(what).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Deletes the oldest sounds beyond `most` bytes.
+fn prune(folder: &Path, most: u64) {
+    let sound = |p: &Path| p.extension().is_some_and(|e| e == "mp3" || e == "wav");
+    let mut files: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten()
+        .filter(|f| sound(&f.path()))
+        .filter_map(|f| f.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len(), f.path()))))
+        .collect();
+    files.sort();
+    let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+    for (_, size, path) in files {
+        if total <= most {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+/// Makes and keeps the sounds of all these comments without playing them. `progress` hears how many are done.
+pub async fn render(kokoro: &Kokoro, cache: PathBuf, comments: &[(String, Style)], progress: impl Fn(usize)) -> Result<()> {
+    let mut studio = Studio::open(kokoro, Some(cache)).await?;
+    for (n, (text, style)) in comments.iter().enumerate() {
+        for sentence in sentences(&speakable(text)) {
+            studio.clip(&sentence, style).await?;
+        }
+        progress(n + 1);
+    }
     Ok(())
 }
 
@@ -558,6 +643,28 @@ mod tests {
         assert_eq!(sentences("Yes. This is the first long sentence. Second one"), ["Yes. This is the first long sentence.", "Second one"]);
     }
 
+    #[test]
+    fn sounds_are_kept_by_what_is_heard() {
+        let style = Style { voice: Blend::of("am_fenrir"), speed: 1.1, volume: 1.0 };
+        let name = clip_name("Hello.", &style);
+        assert_eq!(name, clip_name("Hello.", &style.clone()));
+        for other in [Style { speed: 1.2, ..style.clone() }, Style { voice: Blend::of("bm_george"), ..style.clone() }] {
+            assert_ne!(name, clip_name("Hello.", &other));
+        }
+        assert_ne!(name, clip_name("Hello!", &style));
+
+        let dir = tempfile::tempdir().unwrap();
+        for (n, file) in ["old.mp3", "new.mp3", "other.txt"].into_iter().enumerate() {
+            let path = dir.path().join(file);
+            std::fs::write(&path, [0; 10]).unwrap();
+            let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n as u64 * 100);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        }
+        prune(dir.path(), 15);
+        let left = |file: &str| dir.path().join(file).exists();
+        assert!(!left("old.mp3") && left("new.mp3") && left("other.txt"));
+    }
+
     /// The real thing, silently. Skipped without Kokoro.
     #[test]
     fn reads_and_stops() {
@@ -566,7 +673,7 @@ mod tests {
             return;
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let speaker = Speaker::start(rt.handle(), kokoro, Arc::new(|| {}));
+        let speaker = Speaker::start(rt.handle(), kokoro, None, Arc::new(|| {}));
         let style = Style { voice: Blend(vec![("am_fenrir".into(), 0.7), ("bf_emma".into(), 0.2)]), speed: 1.3, volume: 0.0 };
         let wait = |limit: u64, done: &dyn Fn() -> bool| {
             let started = std::time::Instant::now();
@@ -599,7 +706,7 @@ mod tests {
         let text = "The bishop goes to b5 and looks at the knight on c6.";
         speaker.prepare(text, style.clone());
         std::thread::sleep(std::time::Duration::from_secs(4));
-        let (prepared, fresh) = (took(text), took(text));
+        let (prepared, fresh) = (took(text), took("The bishop goes to c4 and looks at the pawn on f7."));
         println!("prepared {prepared:.1?}, fresh {fresh:.1?}");
         assert!(prepared < fresh);
     }

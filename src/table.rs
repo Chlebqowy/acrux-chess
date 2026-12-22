@@ -965,6 +965,7 @@ impl Table {
                 Ok(None) => None,
                 Ok(Some(why)) => {
                     self.note(side, EntryKind::Note, format!("Played anyway: {why}"));
+                    self.date();
                     None
                 }
                 Err(why) => Some(why),
@@ -1009,6 +1010,17 @@ impl Table {
         }
         if !told.is_empty() && self.talks_to_opponent(side) {
             self.tell(Some(side), told);
+            if self.game.moves().last().is_some_and(|m| m.by == side) {
+                self.date();
+            }
+        }
+    }
+
+    /// Ties the last entry to the last move, so that the history doesn't show it any earlier.
+    fn date(&mut self) {
+        let ply = self.game.moves().len();
+        if let Some(entry) = self.log.last_mut() {
+            entry.about = Some(ply);
         }
     }
 

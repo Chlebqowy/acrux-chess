@@ -122,7 +122,7 @@ impl ChessApp {
             self.files.save(ui.ctx(), dialog.set_file_name("fairy pieces.json"), "The pieces", "json", library.write());
             ui.close();
         }
-        ui.add_enabled_ui(self.replayed.is_none(), |ui| self.save_game_button(ui));
+        ui.add_enabled_ui(self.replayed.is_none() || self.history, |ui| self.save_game_button(ui));
     }
 
     /// The one that can be seen: of the game, of a review or a saved game, or the one being set up.
@@ -173,6 +173,8 @@ impl ChessApp {
 
     fn uncover(&mut self) {
         self.replayed = None;
+        self.history = false;
+        self.playing = None;
         self.reviewing = false;
         self.workshop.open = false;
         self.chat_fullscreen = false;

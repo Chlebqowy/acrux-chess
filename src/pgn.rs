@@ -86,7 +86,12 @@ fn remarks(log: &[Entry]) -> Vec<Remark> {
     log.iter()
         .map(|e| {
             // What isn't about a move was said around the one before it in the log.
-            ply = e.about.unwrap_or(ply);
+            // A comment can come after the next move's; only a take-back goes further back.
+            ply = match e.about {
+                Some(about) if about + 1 < ply => about,
+                Some(about) => ply.max(about),
+                None => ply,
+            };
             let by = match e.kind {
                 EntryKind::Direct { to, .. } => By::HostTo(to),
                 EntryKind::Said => By::Player(e.from),
@@ -94,9 +99,20 @@ fn remarks(log: &[Entry]) -> Vec<Remark> {
                 EntryKind::Told { host: false, .. } => By::ToOpponent(e.from),
                 EntryKind::Note => By::Referee(e.from),
             };
-            Remark { ply, by, text: e.text.clone(), arrows: e.arrows.clone() }
+            Remark { ply: e.about.unwrap_or(ply), by, text: e.text.clone(), arrows: e.arrows.clone() }
         })
         .collect()
+}
+
+/// The game on the board as if it came from a file, to go through what has happened so far.
+pub fn record(table: &Table, review: Option<&Review>) -> Result<Record, String> {
+    let mut record = read(&write(table, review))?;
+    record.names = table.names();
+    record.seats = Color::ALL.map(|side| table.seat(side).clone());
+    // Word for word, which a file can't promise.
+    let last = record.game.moves().len();
+    record.remarks = remarks(table.log()).into_iter().map(|r| Remark { ply: r.ply.min(last), ..r }).collect();
+    Ok(record)
 }
 
 /// `review` may be one of another game or not be finished; what fits is used.

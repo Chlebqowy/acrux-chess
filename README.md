@@ -120,6 +120,14 @@ Each side has its own voice, which can be a blend of up to four, with each one's
 "Always Claude Code's voice" makes the voice belong to that player instead: it keeps it on either side and in every
 game, whoever played in between. Each agent and engine can have its own.
 
+"Only interesting moves", on by default, reads comments on captures, castling, promotions, the last move, and moves the
+review calls great, brilliant or wrong. With the live review on, a comment waits for that verdict. The others are only shown.
+It applies between machines that comment on every move; what players say to each other is always read.
+
+What was read is kept in `~/.local/state/acrux-chess/speech`, up to 1 GB, and used again for the same words in the same voice,
+speed and volume. The files are MP3 if ffmpeg and ffplay are installed, else WAV. To make the sound of a whole saved game
+in advance: `cargo run --release --example render_speech -- game.json settings.json`.
+
 **Stockfish in the chat.** An engine is voiced by a model, also against a person. Then the model isn't told the
 engine's plans or evaluation, so it can't give them away.
 
@@ -154,5 +162,13 @@ dropped. Green is the review's better move, orange your own (right mouse button)
 **Notes for a recording.** Press **/** and type to put a text box where the mouse is; Enter or Escape hides it. It wraps
 at half the window's width. Click the board to go on playing while it stays visible, and press **/** again to write more.
 Drag it by its edge to move it. It works in games, reviews and saved games, and is never sent to the players or saved.
+
+**History.** **History**, above the moves, goes back through the game on the board; so does a click on a move while there is
+no review. You see the messages up to that move and none that came later, and hear those about the move itself if speech is on.
+**Play** goes on by itself and waits for the voice. The game stays as it is, and machines pause until you continue it.
+Comments that arrive meanwhile are read when you return.
+
+**Next move.** Space or the right arrow key goes to the next move: in a game without a person, in the history, in a review and
+in a saved game.
 
 The typeface is [Inter](https://rsms.me/inter/) (OFL, `assets/fonts/INTER_OFL.txt`).

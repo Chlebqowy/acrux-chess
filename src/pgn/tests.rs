@@ -157,3 +157,27 @@ fn chess_com_gets_what_it_understands() {
     let kind = Kind { letter: 'A', ..crate::game::kind::checkers()[1].clone() };
     assert!(plain(&Game::with_kinds("4k3/8/8/8/8/8/8/A3K3 w - - 0 1", &[kind]).unwrap()).is_none());
 }
+
+#[test]
+fn the_history_dates_what_was_said() {
+    let mut game = Game::default();
+    for mv in ["e2e4", "e7e5", "g1f3"] {
+        game.play(mv).unwrap();
+    }
+    let (white, black) = (Color::White, Color::Black);
+    let told = EntryKind::Told { host: false, heard: [true; 2] };
+    let log = vec![
+        entry(0, black, EntryKind::Said, Some(2), "Solid."),
+        // The engine's voice took its time.
+        entry(1, white, EntryKind::Said, Some(1), "The {centre}."),
+        entry(2, black, told, None, "Your turn."),
+        entry(3, white, told, Some(3), "Here I come."),
+        // About a move that was taken back.
+        entry(4, black, EntryKind::Said, Some(9), "Gone."),
+    ];
+    let table = table(game, log);
+    let record = record(&table, None).unwrap();
+    let said: Vec<_> = record.remarks.iter().map(|r| (r.ply, r.text.as_str())).collect();
+    assert_eq!(said, [(2, "Solid."), (1, "The {centre}."), (2, "Your turn."), (3, "Here I come."), (3, "Gone.")]);
+    assert_eq!((record.names, record.seats), (table.names(), Color::ALL.map(|c| table.seat(c).clone())));
+}

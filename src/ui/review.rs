@@ -215,7 +215,7 @@ pub(super) fn keys(ui: &Ui, review: &mut Review) {
         if i.key_pressed(Key::ArrowLeft) {
             review.ply = review.ply.saturating_sub(1);
         }
-        if i.key_pressed(Key::ArrowRight) {
+        if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space) {
             review.ply = (review.ply + 1).min(last);
         }
         if i.key_pressed(Key::Home) {

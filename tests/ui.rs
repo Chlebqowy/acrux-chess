@@ -1049,3 +1049,44 @@ fn a_slash_in_the_chat_opens_no_note() {
     assert!(h.query_by_label("Note").is_none());
     assert_eq!(h.get_by_role(egui::accesskit::Role::TextInput).value().as_deref(), Some("/"));
 }
+
+#[test]
+fn the_history_shows_nothing_that_came_later() {
+    use acrux_chess::pgn;
+    let mut h = window(Seat::Human, Seat::Human);
+    click(&mut h, &["e2 White pawn", "e4", "e7 Black pawn", "e5", "g1 White knight", "f3"]);
+    let ply = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().replayed().map(|r| r.review.ply);
+    click(&mut h, &["History"]);
+    assert_eq!(ply(&h), Some(3));
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(4);
+    assert!(ply(&h) == Some(2) && h.query_by_label("g1 White knight").is_some());
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(ply(&h) == Some(3) && h.query_by_label("f3 White knight").is_some());
+    shot(&mut h, "history");
+    // From the end it plays from the start, by itself.
+    click(&mut h, &["Play"]);
+    assert_eq!(ply(&h), Some(0));
+    h.run_steps(30);
+    assert!(ply(&h) == Some(3) && h.query_by_label("Play").is_some());
+    click(&mut h, &["Close"]);
+    assert_eq!((ply(&h), game(&h).moves().len()), (None, 3));
+    // A move in the list leads there too.
+    click(&mut h, &["e4, not judged"]);
+    assert_eq!(ply(&h), Some(1));
+    click(&mut h, &["Close"]);
+
+    // Its messages, on a game with some.
+    let text = "[White \"Claude Code\"]\n[Black \"Stockfish\"]\n\n1. e4 {White: First.} e5 {Black: Second.} {Black to White: Third.} 2. Nf3 {White: Fourth.} *";
+    h.state_mut().as_mut().unwrap().replay(pgn::read(text).unwrap());
+    h.run_steps(3);
+    for (seen, unseen) in [("First.", "Second."), ("Third.", "Fourth.")] {
+        h.key_press(egui::Key::Space);
+        h.run_steps(4);
+        assert!(h.query_by_label(seen).is_some() && h.query_by_label(unseen).is_none());
+    }
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(4);
+    assert!(h.query_by_label("First.").is_some() && h.query_by_label("Second.").is_none());
+}

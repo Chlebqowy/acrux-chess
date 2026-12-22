@@ -57,6 +57,10 @@ pub struct ChessApp {
     /// Chosen in the "File" menu to start from; [`Games`] finds the tab for it.
     start: Option<Game>,
     replayed: Option<crate::pgn::Record>,
+    /// What is replayed is the game on the board.
+    history: bool,
+    /// It goes on by itself; since when nothing was read, in the window's time.
+    playing: Option<f64>,
     /// The review fills the window; otherwise it only accompanies the game.
     reviewing: bool,
     /// Review the game while it is played.
@@ -138,6 +142,8 @@ impl ChessApp {
             files: files::Files::default(),
             start: None,
             replayed: None,
+            history: false,
+            playing: None,
             reviewing: false,
             live: false,
             loose: false,
@@ -165,6 +171,7 @@ impl ChessApp {
         self.table.set_conversation(settings.commentary, settings.discussion);
         (self.board.knight, self.board.snap) = (settings.knight, settings.snap);
         (self.speech.speed, self.speech.volume) = (settings.speed, settings.volume);
+        self.speech.interesting = settings.interesting;
         (self.speech.voices, self.speech.own) = (settings.voices, settings.own_voices);
         self.settings = Some((path, self.current_settings()));
     }
@@ -186,6 +193,7 @@ impl ChessApp {
             own_voices: self.speech.own.clone(),
             speed: self.speech.speed,
             volume: self.speech.volume,
+            interesting: self.speech.interesting,
         }
     }
 
@@ -343,8 +351,8 @@ impl ChessApp {
         let size = egui::vec2(ui.available_width(), 38.0);
         let button = look::main_button(label);
         // It stays in place while a move is awaited, so that it can be clicked again and again.
-        let clicked = ui.add_enabled_ui(self.table.waiting(), |ui| ui.add_sized(size, button)).inner.on_hover_text("Right arrow key").clicked();
-        let key = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::ArrowRight));
+        let clicked = ui.add_enabled_ui(self.table.waiting(), |ui| ui.add_sized(size, button)).inner.on_hover_text("Space or right arrow key").clicked();
+        let key = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::Space));
         if clicked || (key && self.table.waiting()) {
             self.speech.stop();
             self.table.hold = false;
@@ -392,11 +400,26 @@ impl ChessApp {
     }
 
     fn moves(&mut self, ui: &mut Ui) {
+        let last = self.table.game.moves().len();
+        if last > 0 {
+            ui.horizontal(|ui| {
+                ui.weak("Moves");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("History").on_hover_text("Go back through the game with what was said up to each move").clicked() {
+                        self.open_history(last);
+                    }
+                });
+            });
+        }
         let game = &self.table.game;
         let clicked = tiles::moves(ui, game, self.review.as_ref(), game.moves().len(), 118.0);
-        if let (Some(ply), Some(review)) = (clicked, &mut self.review) {
-            review.ply = ply;
-            self.reviewing = true;
+        match (clicked, &mut self.review) {
+            (Some(ply), Some(review)) => {
+                review.ply = ply;
+                self.reviewing = true;
+            }
+            (Some(ply), None) => self.open_history(ply),
+            _ => {}
         }
     }
 
