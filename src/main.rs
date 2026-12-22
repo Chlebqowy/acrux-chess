@@ -1,4 +1,4 @@
-use acrux_chess::ui::ChessApp;
+use acrux_chess::ui::Games;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -9,5 +9,5 @@ fn main() -> eframe::Result {
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("Acrux Chess", options, Box::new(|cc| Ok(Box::new(ChessApp::new(&cc.egui_ctx)?))))
+    eframe::run_native("Acrux Chess", options, Box::new(|cc| Ok(Box::new(Games::new(&cc.egui_ctx)?))))
 }

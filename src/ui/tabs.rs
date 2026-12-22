@@ -1,0 +1,270 @@
+//! Each open game owns its board, players and conversation. Only the selected table takes turns.
+use super::{ChessApp, Seat, state_dir};
+use cozy_chess::Color;
+use egui::{Context, Key, Modifiers, Panel, ScrollArea, Ui};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Index {
+    ids: Vec<u64>,
+    active: usize,
+    next: u64,
+}
+
+impl Default for Index {
+    fn default() -> Self {
+        Self { ids: vec![0], active: 0, next: 1 }
+    }
+}
+
+enum Command {
+    New,
+    Select(usize),
+    Close,
+}
+
+pub struct Games {
+    folder: Option<PathBuf>,
+    index: Index,
+    saved: Option<Index>,
+    tabs: Vec<ChessApp>,
+    closing: bool,
+    scroll: bool,
+}
+
+fn path(folder: &Path, name: &str, id: u64) -> PathBuf {
+    // Tab zero inherits the original single-game files.
+    folder.join(if id == 0 { format!("{name}.json") } else { format!("{name}-{id}.json") })
+}
+
+impl Games {
+    pub fn new(ctx: &Context) -> io::Result<Self> {
+        Self::open(ctx, state_dir(), ChessApp::initial(ctx)?)
+    }
+
+    fn open(ctx: &Context, folder: Option<PathBuf>, first: ChessApp) -> io::Result<Self> {
+        let mut index = Index::default();
+        if let Some(dir) = &folder {
+            match std::fs::read(dir.join("tabs.json")) {
+                Ok(data) => index = serde_json::from_slice(&data)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let mut ids = index.ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        if index.active >= ids.len() || ids.len() != index.ids.len() || ids.iter().any(|id| *id >= index.next) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid game tab index"));
+        }
+        let mut games = Self { folder, index, saved: None, tabs: vec![first], closing: false, scroll: true };
+        for _ in 1..games.index.ids.len() {
+            let tab = games.blank(ctx)?;
+            games.tabs.push(tab);
+        }
+        for i in 0..games.tabs.len() {
+            games.restore(i);
+        }
+        Ok(games)
+    }
+
+    fn blank(&self, ctx: &Context) -> io::Result<ChessApp> {
+        let source = &self.tabs[0];
+        let mut tab = ChessApp::with_players(ctx, Seat::Human, Seat::Human, source.engines.clone(), source.agents.clone())?;
+        tab.track_usage = source.track_usage;
+        if tab.track_usage {
+            tab.table.load_models();
+        }
+        Ok(tab)
+    }
+
+    fn restore(&mut self, i: usize) {
+        let Some(dir) = &self.folder else { return };
+        let id = self.index.ids[i];
+        let tab = &mut self.tabs[i];
+        tab.keep_game(path(dir, "game", id));
+        if let Some(keeper) = &mut tab.keeper {
+            keeper.open_tab = true;
+        }
+        tab.keep_settings(path(dir, "settings", id));
+        tab.keep_pieces(dir.join("fairy.json"));
+    }
+
+    fn run(&mut self, ctx: &Context, command: Command) -> io::Result<()> {
+        let current = self.index.active;
+        self.tabs[current].speech.stop();
+        let next = match command {
+            Command::New => {
+                let tab = self.blank(ctx)?;
+                self.tabs.insert(current + 1, tab);
+                self.index.ids.insert(current + 1, self.index.next);
+                self.index.next += 1;
+                self.restore(current + 1);
+                current + 1
+            }
+            Command::Select(i) => i,
+            Command::Close if self.tabs.len() > 1 => {
+                self.tabs.remove(current);
+                self.index.ids.remove(current);
+                current.min(self.tabs.len() - 1)
+            }
+            Command::Close => return Ok(()),
+        };
+        self.index.active = next;
+        if let Some(dir) = &self.folder {
+            self.tabs[next].keep_pieces(dir.join("fairy.json"));
+        }
+        self.closing = false;
+        self.scroll = true;
+        ctx.request_repaint();
+        Ok(())
+    }
+
+    fn save(&mut self) -> io::Result<()> {
+        let Some(dir) = &self.folder else { return Ok(()) };
+        if self.saved.as_ref() != Some(&self.index) {
+            crate::save::replace(&dir.join("tabs.json"), &serde_json::to_string(&self.index)?)?;
+            if let Some(old) = self.saved.replace(self.index.clone()) {
+                for id in old.ids.into_iter().filter(|id| !self.index.ids.contains(id)) {
+                    for name in ["game", "settings"] {
+                        let _ = std::fs::remove_file(path(dir, name, id));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        let active = self.index.active;
+        let mut command = ui.input_mut(|input| {
+            if input.consume_key(Modifiers::COMMAND, Key::T) {
+                Some(Command::New)
+            } else if input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
+                Some(Command::Select((active + self.tabs.len() - 1) % self.tabs.len()))
+            } else if input.consume_key(Modifiers::CTRL, Key::Tab) {
+                Some(Command::Select((active + 1) % self.tabs.len()))
+            } else {
+                None
+            }
+        });
+        if !self.tabs[active].chat_fullscreen {
+            Panel::top("game-tabs").resizable(false).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("+ New tab").clicked() {
+                        command = Some(Command::New);
+                    }
+                    if self.closing {
+                        ui.label("Close this game and remove its save?");
+                        if ui.button("Close game").clicked() {
+                            command = Some(Command::Close);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.closing = false;
+                        }
+                        return;
+                    }
+                    if self.tabs.len() > 1 && ui.button("Close tab").clicked() {
+                        self.closing = true;
+                    }
+                    ScrollArea::horizontal().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (i, tab) in self.tabs.iter().enumerate() {
+                                let [white, black] = Color::ALL.map(|side| tab.table.seat(side).name());
+                                let title = format!("{} · {white} vs {black}", i + 1);
+                                let response = ui.selectable_label(active == i, title);
+                                if response.clicked() {
+                                    command = Some(Command::Select(i));
+                                }
+                                if self.scroll && active == i {
+                                    response.scroll_to_me(None);
+                                }
+                            }
+                        });
+                    });
+                    self.scroll = false;
+                });
+            });
+        }
+        if let Some(cmd) = command && let Err(e) = self.run(ui.ctx(), cmd) {
+            self.tabs[active].message = Some(e.to_string());
+        }
+        let i = self.index.active;
+        ui.push_id(("game", self.index.ids[i]), |ui| self.tabs[i].show(ui));
+        if let Err(e) = self.save() {
+            self.tabs[i].message = Some(format!("Couldn't save open tabs: {e}"));
+        }
+    }
+}
+
+impl eframe::App for Games {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn window(folder: PathBuf) -> Harness<'static, Option<Games>> {
+        let mut h = Harness::builder().with_size([1100.0, 800.0]).build_ui_state(
+            move |ui, state: &mut Option<Games>| {
+                let games = state.get_or_insert_with(|| {
+                    let first = ChessApp::with_players(ui.ctx(), Seat::Human, Seat::Human, vec![], vec![]).unwrap();
+                    Games::open(ui.ctx(), Some(folder.clone()), first).unwrap()
+                });
+                games.show(ui);
+            },
+            None,
+        );
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn tabs_restore_players_settings_and_active_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        h.get_by_label("e2 White pawn").click();
+        h.run_steps(3);
+        h.get_by_label("e4").click();
+        h.run_steps(4);
+        h.get_by_label("+ New tab").click();
+        h.run_steps(3);
+        let games = h.state_mut().as_mut().unwrap();
+        assert_eq!(games.index.active, 1);
+        let tab = &mut games.tabs[1];
+        tab.board.flipped = true;
+        tab.arrows = false;
+        tab.table.set_conversation(crate::table::Commentary::Interesting, false);
+        tab.table.set_seat(Color::Black, Seat::agent(acrux::orbit::backend::BackendKind::Local));
+        h.run_steps(3);
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            h.render().unwrap().save(Path::new(&folder).join("tabs.png")).unwrap();
+        }
+        drop(h);
+        let mut h = window(dir.path().into());
+        let games = h.state().as_ref().unwrap();
+        assert_eq!((games.tabs.len(), games.index.active), (2, 1));
+        assert_eq!(games.tabs[0].table.game.movetext(), "1. e4");
+        assert!(!games.tabs[0].board.flipped && games.tabs[0].arrows);
+        assert!(games.tabs[1].board.flipped && !games.tabs[1].arrows);
+        assert_eq!(games.tabs[0].table.conversation(), (crate::table::Commentary::All, true));
+        assert_eq!(games.tabs[1].table.conversation(), (crate::table::Commentary::Interesting, false));
+        assert!(matches!(games.tabs[1].table.seat(Color::Black), Seat::Agent { .. }));
+        h.key_press_modifiers(Modifiers::CTRL, Key::Tab);
+        h.run_steps(3);
+        h.get_by_label("e4 White pawn");
+        h.get_by_label("Close tab").click();
+        h.run_steps(3);
+        h.get_by_label("Close game").click();
+        h.run_steps(3);
+        drop(h);
+        let h = window(dir.path().into());
+        assert_eq!(h.state().as_ref().unwrap().index.ids, vec![1]);
+    }
+}

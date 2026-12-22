@@ -128,6 +128,7 @@ impl ChessApp {
 
     /// Shows a game from its start.
     pub fn replay(&mut self, mut record: Record) {
+        self.chat_fullscreen = false;
         // Pieces that are one's own look like it.
         record.game.restyle(&self.workshop.library.pieces);
         for position in &mut record.review.positions {
@@ -150,6 +151,14 @@ impl ChessApp {
 
     pub(super) fn show_replay(&mut self, ui: &mut Ui) {
         let Some(mut record) = self.replayed.take() else { return };
+        if self.chat_fullscreen && !record.remarks.is_empty() {
+            CentralPanel::default().frame(backdrop()).show(ui, |ui| {
+                conversation(ui, &record, &mut self.chat_fullscreen);
+            });
+            self.replayed = Some(record);
+            return;
+        }
+        self.chat_fullscreen = false;
         keys(ui, &mut record.review);
         let shown = record.review.ply;
         let rated = record.is_rated();
@@ -192,9 +201,7 @@ impl ChessApp {
             }
             if said {
                 ui.add_space(4.0);
-                ui.label(RichText::new("What was said").font(look::semibold(13.5)));
-                let scroll = ScrollArea::vertical().id_salt("remarks").auto_shrink([false, false]);
-                scroll.stick_to_bottom(true).show(ui, |ui| remarks(ui, &record, shown));
+                conversation(ui, &record, &mut self.chat_fullscreen);
             }
         });
 
@@ -240,6 +247,12 @@ impl ChessApp {
     }
 }
 
+fn conversation(ui: &mut Ui, record: &Record, fullscreen: &mut bool) {
+    chat::heading(ui, "What was said", fullscreen);
+    ScrollArea::vertical().id_salt("remarks").auto_shrink([false, false]).stick_to_bottom(true)
+        .show(ui, |ui| remarks(ui, record, record.review.ply));
+}
+
 /// Everything up to this move.
 fn remarks(ui: &mut Ui, record: &Record, ply: usize) {
     for remark in record.remarks.iter().filter(|r| r.ply <= ply) {
@@ -250,6 +263,7 @@ fn remarks(ui: &mut Ui, record: &Record, ply: usize) {
         match remark.by {
             By::Player(side) => bubble(ui, side, mv),
             By::ToOpponent(side) => bubble(ui, side, Some(&format!("to {}", color_name(!side)))),
+            By::HostTo(to) => chat::direct(ui, to, &remark.text),
             By::Host => chat::own(ui, RichText::new(&remark.text)),
             By::Referee(side) => {
                 let text = format!("{}: {}", record.names[side as usize], remark.text);

@@ -71,8 +71,14 @@ an agent's plan for a move you may never ask for; at the usage limit it stops.
 **Effort and playstyle** are set for each agent in its card. Effort depends on the agent and model. The playstyle goes
 along with every request for a move, so a change counts from the next one; the opponent isn't told.
 
-**Saved game.** A game that hasn't ended is saved after every move, with its players, their settings and the chat, and
-continues when the app starts again (`~/.local/state/acrux-chess/game.json`).
+**Game tabs.** Choose **+ New tab** (Ctrl+T, or Command+T on Mac) to open a fresh board next to the current
+game. Choose players in their cards. Click a tab or use Ctrl+Tab and Ctrl+Shift+Tab to switch. Only the active
+game starts new turns. Each tab keeps its players, moves, chat, board settings and voice preferences. All tabs,
+including fresh and finished games, reopen in order with the last active tab selected. Confirming **Close tab**
+removes that tab's save. Save a PGN first if you want to keep a copy.
+
+The tab list and individual game and settings files live under `~/.local/state/acrux-chess/` by default.
+The first tab uses the existing `game.json` and `settings.json`. All games share the custom piece library.
 
 **Games as files.** "Game" > "Save game…" writes a PGN file with every comment and message, idea arrows, evaluations and
 move ratings. "Open game…" shows such a file, or a PGN from elsewhere, for going through it by buttons or arrow keys; with
@@ -110,14 +116,25 @@ engine's plans or evaluation, so it can't give them away.
 Pieces by [RhosGFX](https://rhosgfx.itch.io/) (CC0, recoloured); opening names from
 [lichess](https://github.com/lichess-org/chess-openings) (CC0).
 
-**Speaking to the players.** In games without a person, the box under the comments reaches both players, before the game and
-during it. Each reads a message before its next move; a move prepared before you wrote it is made again. The players can
+**Speaking to the players.** When spectating, choose **Both**, **White** or **Black** beside Send.
+Only the selected players receive your message. Directed messages are labeled in your transcript and saved PGNs.
+During play each recipient reads the message before its next move. A move prepared before you wrote it is made again. The players can
 also speak to each other: those messages are marked "to White" or "to Black", while their comments stay between them
 and you.
 
+**Spectator controls.** Each game remembers its **Commentary** setting. Choose **All moves**, **Interesting only**
+or **Off**. In the middle setting, each player decides which moments warrant an explanation. In either quieter
+mode, **Explain move** lets you ask White or Black about the latest move. A voiced engine can answer through
+its assigned model. **Player discussion** separately controls messages between the players and their automatic
+closing exchange. You can still ask questions with both options off.
+
+**Post-game conversation.** Each agent gets a closing line after the result. The second player can respond to the
+first. Write a follow-up to continue the discussion. Choose **Both** for replies from both agents or select one side to ask just that player.
+Choose **Fullscreen** to expand the conversation during play or replay. Press Escape to return to the board.
+
 **Animations.** Pieces slide to their squares, also when a move is taken back and when you step through a review. A piece
-you drag yourself is simply where you drop it. In a review, a great move gets a pulse of light, and a brilliant one a
-show of its own.
+you drag yourself is simply where you drop it. Red corners close around a checked king and turn gold at mate.
+In a review, great moves get a blue burst with trailing glints. Gold and teal trails spiral around brilliant moves.
 
 **Idea arrows.** In games without a person, each agent (and the engine's voice) can add up to two arrows for its
 ideas: white for White, charcoal for Black, fainter once the opponent has replied. Dashed arrows are

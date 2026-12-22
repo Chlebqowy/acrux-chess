@@ -509,3 +509,125 @@ fn players_talk_to_each_other() {
     t.answer("TO OPPONENT: Anyone there?\nMOVE: e2e4");
     assert!(t.log().is_empty());
 }
+
+#[test]
+fn post_game_waits_for_the_host_after_both_closing_lines() {
+    let mut t = table(agent(), agent());
+    t.game.play("e4").unwrap();
+    t.game.resign(Color::Black);
+    let result = t.game.outcome();
+    for round in 0..2 {
+        if round == 1 {
+            t.send_chat("What about the opening?");
+        }
+        for side in [Color::Black, Color::White] {
+            assert_eq!(t.post_game(), Some(side));
+            let news = t.news(side);
+            assert_eq!(news.contains("opening"), round == 1);
+            awaiting(&mut t, side, None);
+            t.answer("Well played.\nMOVE: e5");
+            assert_eq!(t.game.outcome(), result);
+            assert_eq!(t.game.moves().len(), 1);
+            assert_eq!(t.log.last().unwrap().about, None);
+        }
+        assert_eq!(t.post_game(), None);
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let mut keeper = crate::save::Keeper::new(folder.path().join("game.json"));
+    keeper.open_tab = true;
+    keeper.keep(&t).unwrap();
+    let mut restored = table(Seat::Human, Seat::Human);
+    assert_eq!(keeper.restore(&mut restored), Ok(true));
+    assert_eq!(restored.game.outcome(), result);
+    assert_eq!(restored.log(), t.log());
+    assert_eq!(restored.post_game(), None);
+    t.undo();
+    assert_eq!(t.closing, [None; 2]);
+}
+
+#[test]
+fn spectator_can_address_one_agent_only() {
+    let (white, black) = (Color::White, Color::Black);
+    let mut t = table(agent(), agent());
+    t.send_to(black, "Watch the bishop.");
+    assert!(t.news(white).is_empty());
+    t.has_heard(white);
+    assert!(t.news(black).contains("Watch the bishop."));
+    t.has_heard(black);
+    assert!(t.news(black).is_empty());
+    assert_eq!(t.chat_for(black)[0].who, Who::HostToYou);
+    assert!(t.chat_for(white).is_empty());
+    t.game.resign(white);
+    t.closing = [Some(2), Some(3)];
+    t.send_to(white, "Why resign?");
+    assert_eq!(t.post_game(), Some(white));
+    let folder = tempfile::tempdir().unwrap();
+    let mut keeper = crate::save::Keeper::new(folder.path().join("game.json"));
+    keeper.open_tab = true;
+    keeper.keep(&t).unwrap();
+    let mut restored = table(Seat::Human, Seat::Human);
+    assert_eq!(keeper.restore(&mut restored), Ok(true));
+    assert_eq!(restored.post_game(), Some(white));
+    assert!(restored.news(black).is_empty());
+    assert!(restored.news(white).contains("Why resign?"));
+    awaiting(&mut restored, white, None);
+    restored.answer("I was out of ideas.");
+    assert_eq!(restored.post_game(), None);
+    assert_eq!(restored.chat_for(black), t.chat_for(black));
+    assert!(restored.chat_for(white).iter().all(|line| !line.text.contains("bishop")));
+}
+
+#[test]
+fn commentary_and_discussion_are_independent() {
+    let (white, black) = (Color::White, Color::Black);
+    let mut t = table(agent(), agent());
+    t.set_conversation(Commentary::Off, true);
+    awaiting(&mut t, white, Some(1));
+    t.answer("Routine comment.\nTO OPPONENT: Your turn!\nMOVE: e4");
+    assert_eq!(t.log.len(), 1);
+    assert!(t.news(black).contains("Your turn!"));
+    t.set_conversation(Commentary::Interesting, false);
+    assert!(t.news(black).is_empty());
+    awaiting(&mut t, black, Some(1));
+    t.answer("Routine reply.\nTO OPPONENT: Thanks.\nMOVE: e5");
+    assert_eq!(t.log.len(), 1);
+    awaiting(&mut t, white, Some(1));
+    t.answer("INTERESTING: A double threat.\nTO OPPONENT: Watch out!\nMOVE: Nf3");
+    assert_eq!(t.log.len(), 2);
+    assert_eq!(t.log[1].text, "A double threat.");
+    t.set_conversation(Commentary::Off, false);
+    t.send_to(black, "What are you planning?");
+    t.news(black);
+    awaiting(&mut t, black, Some(1));
+    t.answer("Developing a knight.\nMOVE: Nc6");
+    assert_eq!(t.log.last().unwrap().text, "Developing a knight.");
+    t.game.resign(white);
+    assert_eq!(t.post_game(), None);
+    t.send_to(white, "Why resign?");
+    assert_eq!(t.post_game(), Some(white));
+}
+
+#[test]
+fn clarification_is_about_the_visible_move_and_cannot_play_another() {
+    for mode in [Commentary::Interesting, Commentary::Off] {
+        let mut t = table(agent(), agent());
+        t.set_conversation(mode, false);
+        t.workers = [Some(Worker::mute(&t.rt)), Some(Worker::mute(&t.rt))];
+        t.advance();
+        t.tick();
+        say(&mut t, "MOVE: e4");
+        assert!(t.ahead.is_some());
+        t.explain_move(Color::White);
+        assert!(t.ahead.is_none());
+        let id = t.explanation.as_ref().unwrap().id;
+        t.reporter.say(id, Say::Done("I want the center.\nTO OPPONENT: hello\nMOVE: e5".into()));
+        t.may_look_ahead = false;
+        t.tick();
+        assert_eq!(t.game.movetext(), "1. e4");
+        assert_eq!(t.log().len(), 1);
+        assert_eq!(t.log[0].text, "I want the center.");
+        assert_eq!(t.log[0].about, Some(1));
+        assert!(t.chat_for(Color::Black).is_empty());
+        assert!(t.explaining().is_none());
+    }
+}

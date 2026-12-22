@@ -23,6 +23,7 @@ pub enum By {
     ToOpponent(Color),
     /// Who watches, to both players.
     Host,
+    HostTo(Color),
     /// The referee about a player.
     Referee(Color),
     /// A comment in a file from elsewhere.
@@ -30,12 +31,14 @@ pub enum By {
 }
 
 impl By {
-    const NAMED: [(Self, &'static str); 7] = [
+    const NAMED: [(Self, &'static str); 9] = [
         (Self::Player(Color::White), "White: "),
         (Self::Player(Color::Black), "Black: "),
         (Self::ToOpponent(Color::White), "White to Black: "),
         (Self::ToOpponent(Color::Black), "Black to White: "),
         (Self::Host, "Host: "),
+        (Self::HostTo(Color::White), "Host to White: "),
+        (Self::HostTo(Color::Black), "Host to Black: "),
         (Self::Referee(Color::White), "Note on White: "),
         (Self::Referee(Color::Black), "Note on Black: "),
     ];
@@ -85,6 +88,7 @@ fn remarks(log: &[Entry]) -> Vec<Remark> {
             // What isn't about a move was said around the one before it in the log.
             ply = e.about.unwrap_or(ply);
             let by = match e.kind {
+                EntryKind::Direct { to, .. } => By::HostTo(to),
                 EntryKind::Said => By::Player(e.from),
                 EntryKind::Told { host: true, .. } => By::Host,
                 EntryKind::Told { host: false, .. } => By::ToOpponent(e.from),

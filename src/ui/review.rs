@@ -114,8 +114,13 @@ impl ChessApp {
                 ui.colored_label(ui.visuals().error_fg_color, why);
                 return;
             }
+            // The first native frame can leave no space after the sidebar.
+            let gap = ui.spacing().item_spacing.x;
+            if ui.available_width() <= gap {
+                return;
+            }
             ui.horizontal(|ui| {
-                let half = (ui.available_width() - 8.0) * 0.55;
+                let half = (ui.available_width() - gap) * 0.55;
                 ui.vertical(|ui| {
                     ui.set_width(half);
                     tiles::banner(ui, review, last, 58.0);
@@ -390,4 +395,34 @@ pub(super) fn bar(ui: &mut Ui, eval: Option<(f64, String)>, flipped: bool) {
     ui.painter().rect_stroke(bar, 3.0, ui.visuals().window_stroke, egui::StrokeKind::Outside);
     let font = FontId::proportional(12.0);
     ui.painter().text(area.center_top(), Align2::CENTER_TOP, text, font, ui.visuals().strong_text_color());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::Seat;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn live_review_recovers_when_the_sidebar_takes_the_whole_window() {
+        let mut h = Harness::builder().with_size([400.0, 600.0]).build_ui_state(
+            |ui, app: &mut Option<ChessApp>| {
+                let Some(app) = app else {
+                    let mut game = ChessApp::with_players(ui.ctx(), Seat::Human, Seat::Human, vec![], vec![]).unwrap();
+                    game.live = true;
+                    game.review = Some(Review::recorded(&game.table.game, "Test", vec![], "*"));
+                    *app = Some(game);
+                    return;
+                };
+                side_panel("side", ui, |_| {});
+                app.show_live(ui);
+            },
+            None,
+        );
+        h.run_steps(2);
+        let graph = "White's winning chances by move";
+        assert!(h.query_by_label(graph).is_none());
+        h.set_size(vec2(1100.0, 600.0)).run_steps(2);
+        h.get_by_label(graph);
+    }
 }

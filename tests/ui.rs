@@ -724,11 +724,38 @@ fn a_spectator_writes_to_both_players() {
     h.get_by_role(egui::accesskit::Role::TextInput).type_text("Play a wild gambit, both of you!");
     h.run_steps(2);
     shot(&mut h, "tell-draft");
+    click(&mut h, &["Fullscreen"]);
+    assert!(h.query_by_label("e2 White pawn").is_none());
+    click(&mut h, &["Back to board", "Fullscreen"]);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("e2 White pawn");
     click(&mut h, &["Send"]);
     shot(&mut h, "tell");
     let log = h.state().as_ref().unwrap().table.log();
     assert_eq!((log.len(), log[0].text.as_str()), (1, "Play a wild gambit, both of you!"));
     assert!(game(&h).moves().is_empty() && h.state().as_ref().unwrap().table.busy().is_none());
+}
+
+#[test]
+fn spectator_selects_a_recipient() {
+    let agent = Seat::agent(BackendKind::Local);
+    let mut h = window(agent.clone(), agent);
+    h.state_mut().as_mut().unwrap().table.paused = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::Role::ComboBox, "Who receives your message").click();
+    h.run_steps(3);
+    h.get_all_by_label("Black").last().unwrap().click();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::TextInput).focus();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text("Why that opening?");
+    h.run_steps(2);
+    click(&mut h, &["Send"]);
+    h.get_by_label("To Black · Why that opening?");
+    let log = h.state().as_ref().unwrap().table.log();
+    assert!(matches!(log[0].kind, acrux_chess::table::EntryKind::Direct { to: cozy_chess::Color::Black, heard: false }));
+    shot(&mut h, "spectator-direct");
 }
 
 #[test]
@@ -762,9 +789,53 @@ fn pieces_slide_to_their_squares() {
 }
 
 #[test]
-fn great_and_brilliant_moves_are_celebrated() {
+fn check_and_game_end_effects_settle() {
+    use acrux_chess::{game::Outcome, ui::board::BoardView};
+    let winner = cozy_chess::Color::White;
+    for (mv, outcome, name) in [
+        ("g6h6", None, "check.png"),
+        ("g6g7", Some(Outcome::Checkmate { winner }), "mate.png"),
+        ("g6f7", Some(Outcome::Stalemate), "draw.png"),
+        ("", Some(Outcome::Resignation { winner }), "resign.png"),
+    ] {
+        let game = Game::from_fen("7k/8/5KQ1/8/8/8/8/8 w - - 0 1").unwrap();
+        let mut fonts = false;
+        let mut h = Harness::builder().with_size([640.0, 640.0]).with_step_dt(0.05).build_ui_state(
+            move |ui, (view, game): &mut (BoardView, Game)| {
+                if !std::mem::replace(&mut fonts, true) {
+                    return acrux_chess::ui::look::install(ui.ctx());
+                }
+                view.show(ui, game, false);
+            },
+            (BoardView::default(), game),
+        );
+        h.run_steps(2);
+        if mv.is_empty() {
+            h.state_mut().1.resign(!winner);
+            h.run_steps(6);
+        } else {
+            h.state_mut().1.play(mv).unwrap();
+            h.run_steps(11);
+        }
+        assert!(!h.state().0.animating());
+        assert_eq!(h.state().1.outcome(), outcome);
+        let impact = h.output().shapes.len();
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            h.render().unwrap().save(std::path::Path::new(&folder).join(name)).unwrap();
+        }
+        h.run_steps(15);
+        assert!(h.output().shapes.len() < impact);
+    }
+}
+
+#[test]
+fn move_effects_run_after_the_slide() {
     use acrux_chess::{review::Verdict, ui::board::BoardView};
-    for (verdict, seconds) in [(Verdict::Great, 0.85), (Verdict::Brilliant, 1.9), (Verdict::Best, 0.18)] {
+    for (verdict, seconds) in [
+        (Verdict::Great, 0.85), (Verdict::Brilliant, 1.9), (Verdict::Best, 0.3), (Verdict::Inaccuracy, 0.3),
+        (Verdict::Good, 0.18), (Verdict::Excellent, 0.18),
+        (Verdict::Mistake, 0.65), (Verdict::Blunder, 1.05),
+    ] {
         let mut game = Game::from_fen("r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6").unwrap();
         let mut fonts = false;
         let mut h = Harness::builder().with_size([640.0, 640.0]).with_step_dt(0.05).build_ui_state(
@@ -848,6 +919,10 @@ fn a_saved_game_is_gone_through_by_hand() {
     h.run_steps(6);
     assert!(h.query_by_label("Good luck!").is_some() && h.query_by_label("e4 White pawn").is_some());
     shot(&mut h, "replay-first");
+    click(&mut h, &["Fullscreen"]);
+    assert!(h.query_by_label("Good luck!").is_some() && h.query_by_label("Surprise!").is_none());
+    click(&mut h, &["Back to board"]);
+    assert_eq!(ply(&h), Some(1));
     for _ in 0..2 {
         h.key_press(egui::Key::ArrowRight);
         h.run_steps(6);
@@ -868,4 +943,23 @@ fn a_saved_game_is_gone_through_by_hand() {
     shot(&mut h, "game-menu");
     click(&mut h, &["Analyse on chess.com"]);
     assert!(h.query_by_label_contains("Paste it under").is_some());
+}
+
+#[test]
+fn spectator_can_choose_commentary_and_a_player_to_explain() {
+    use acrux_chess::table::Commentary;
+    let agent = Seat::agent(BackendKind::Local);
+    let mut h = window(agent.clone(), agent);
+    let app = h.state_mut().as_mut().unwrap();
+    app.table.paused = true;
+    app.table.game.play("e4").unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::Role::ComboBox, "Move commentary").click();
+    h.run_steps(3);
+    click(&mut h, &["Interesting only", "Player discussion"]);
+    assert_eq!(h.state().as_ref().unwrap().table.conversation(), (Commentary::Interesting, false));
+    click(&mut h, &["Explain move · e4"]);
+    h.get_by_label("Ask White · Local LLM");
+    h.get_by_label("Ask Black · Local LLM");
+    shot(&mut h, "explain-move");
 }

@@ -1,7 +1,7 @@
 //! The board: click a piece and its target, or drag it. The right button draws: drag for an arrow,
 //! click for a circle, again to remove it. A left click or a move clears the drawings.
 
-use crate::game::{Board, Game, Piece, color_name};
+use crate::game::{Board, Game, Outcome, Piece, color_name};
 use super::look::{OUTLINE, WHITE};
 use super::art::paint_piece;
 use super::effects;
@@ -74,6 +74,7 @@ pub struct BoardView {
     /// The move just made by dragging.
     dropped: Option<(Square, Square)>,
     motion: Motion,
+    status_started: Option<(Option<Outcome>, f64)>,
     /// The badge shown, and since when.
     stuck: Option<(usize, Square, Verdict, f64)>,
     /// Its animation is running.
@@ -158,6 +159,7 @@ impl BoardView {
         if self.marked != fen {
             self.marks.clear();
             self.marked = fen;
+            self.status_started = None;
         }
         let dropped = self.dropped.take();
         self.motion.follow(ui, game, dropped);
@@ -250,7 +252,40 @@ impl BoardView {
             let held = self.dragging && self.picked == Some(square);
             if let Some((piece, color)) = game.board().on(square).filter(|_| !held) {
                 let size = rect.size() * effects::piece(verdict, t);
-                paint_piece(painter, Rect::from_center_size(rect.center(), size), piece, color, game.board().kinds());
+                let center = rect.center() + vec2(cell * effects::shift(verdict, t), 0.0);
+                paint_piece(painter, Rect::from_center_size(center, size), piece, color, game.board().kinds());
+            }
+        }
+        let outcome = game.outcome();
+        // Resigning and undoing a resignation leave the position unchanged.
+        if self.status_started.is_some_and(|(previous, _)| previous != outcome) {
+            self.status_started = None;
+        }
+        if !self.motion.moving() && (game.in_check() || outcome.is_some()) {
+            let now = ui.input(|i| i.time);
+            let elapsed = (now - self.status_started.get_or_insert((outcome, now)).1) as f32;
+            let clipped = painter.with_clip_rect(painter.clip_rect().intersect(board));
+            let king = |side| game.board().king(side).map(rect_of);
+            match outcome {
+                Some(Outcome::Resignation { winner }) if elapsed < effects::FINISH => {
+                    ui.ctx().request_repaint();
+                    if let Some(square) = king(!winner) {
+                        effects::flag(&clipped, board, square, elapsed);
+                    }
+                }
+                Some(result) if result.winner().is_none() && elapsed < effects::FINISH => {
+                    ui.ctx().request_repaint();
+                    for square in Color::ALL.into_iter().filter_map(king) {
+                        effects::draw(&clipped, board, square, elapsed);
+                    }
+                }
+                None | Some(Outcome::Checkmate { .. }) if game.in_check() && elapsed < effects::check_length(outcome.is_some()) => {
+                    ui.ctx().request_repaint();
+                    if let Some(square) = king(game.turn()) {
+                        effects::check(&clipped, square, outcome.is_some(), elapsed);
+                    }
+                }
+                _ => {}
             }
         }
         // An arrow may start where the one before it ended, so each side's plan is followed in order.
@@ -292,6 +327,7 @@ impl BoardView {
             painter.multiply_opacity(opacity);
             painter.circle_filled(center + vec2(0.0, radius * 0.1), radius * 1.04, Color32::from_black_alpha(70));
             super::tiles::sign(&painter, center, radius, verdict);
+            effects::accent(&painter, center, radius, verdict, t);
         }
         if self.dragging
             && let (Some(from), Some(pos)) = (self.picked, ui.ctx().pointer_latest_pos())
@@ -344,7 +380,9 @@ impl BoardView {
             if square.rank() == near.1 {
                 painter.text(rect.right_bottom() - vec2(5.0, 3.0), Align2::RIGHT_BOTTOM, square.file(), font, ink);
             }
-            let hidden = self.dragging && self.picked == Some(square) || self.motion.hides(square);
+            // The animated piece is painted once above its effect.
+            let animated = self.celebrating && self.notes.badge.is_some_and(|(at, _)| at == square);
+            let hidden = animated || self.dragging && self.picked == Some(square) || self.motion.hides(square);
             if let (Some(piece), Some(color), false) =
                 (game.board().piece_on(square), game.board().color_on(square), hidden)
             {

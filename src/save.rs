@@ -2,7 +2,7 @@
 
 use crate::speech::Blend;
 use std::collections::BTreeMap;
-use crate::game::{Game, Kind};
+use crate::game::{Game, Kind, Outcome};
 use crate::player::Seat;
 use crate::table::{Arrow, Entry, EntryKind, Table, Voice};
 use crate::ui::board::Knight;
@@ -25,6 +25,11 @@ pub fn state_dir() -> Option<PathBuf> {
 pub struct Settings {
     pub knight: Knight,
     pub snap: bool,
+    pub flipped: Option<bool>,
+    pub arrows: bool,
+    pub live: bool,
+    pub commentary: crate::table::Commentary,
+    pub discussion: bool,
     /// White's voice and Black's.
     pub voices: [Blend; 2],
     /// The voices that players keep on either side, by [`Seat::player`].
@@ -36,7 +41,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let voices = ["am_fenrir", "bm_george"].map(Blend::of);
-        Self { knight: Knight::default(), snap: false, voices, own_voices: BTreeMap::new(), speed: 1.1, volume: 1.0 }
+        Self { knight: Knight::default(), snap: false, flipped: None, arrows: true, live: false,
+            commentary: Default::default(), discussion: true, voices, own_voices: BTreeMap::new(), speed: 1.1, volume: 1.0 }
     }
 }
 
@@ -71,6 +77,10 @@ pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
+    resigned_white: Option<bool>,
+    #[serde(default)]
+    closing: [Option<u64>; 2],
     start: String,
     /// The fairy pieces in it.
     #[serde(default)]
@@ -97,6 +107,8 @@ struct SavedEntry {
     /// Whether the person watching said it to the players, and which of them have heard it.
     #[serde(default)]
     told: Option<(bool, [bool; 2])>,
+    #[serde(default)]
+    direct: Option<(bool, bool)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -127,6 +139,10 @@ impl From<&Entry> for SavedEntry {
             about: e.about,
             arrows: e.arrows.iter().map(arrow).collect(),
             answered: e.answered,
+            direct: match e.kind {
+                EntryKind::Direct { to, heard } => Some((to == Color::White, heard)),
+                _ => None,
+            },
             told: match e.kind {
                 EntryKind::Told { host, heard } => Some((host, heard)),
                 _ => None,
@@ -143,10 +159,11 @@ impl From<SavedEntry> for Entry {
         Self {
             id: e.id,
             from: color(e.white),
-            kind: match e.told {
-                Some((host, heard)) => EntryKind::Told { host, heard },
-                None if e.note => EntryKind::Note,
-                None => EntryKind::Said,
+            kind: match (e.direct, e.told) {
+                (Some((white, heard)), _) => EntryKind::Direct { to: color(white), heard },
+                (_, Some((host, heard))) => EntryKind::Told { host, heard },
+                _ if e.note => EntryKind::Note,
+                _ => EntryKind::Said,
             },
             text: e.text,
             about: e.about,
@@ -163,9 +180,11 @@ struct Mark {
     moves: usize,
     position: String,
     over: bool,
+    closing: [Option<u64>; 2],
     seats: [Seat; 2],
     styles: [String; 2],
     rules: (Voice, bool, bool),
+    direct_heard: usize,
     said: (usize, Option<u64>, usize),
 }
 
@@ -177,9 +196,11 @@ impl Mark {
             moves: t.game.moves().len(),
             position: t.game.fen(),
             over: t.game.outcome().is_some(),
+            closing: t.closing,
             seats: Color::ALL.map(|c| t.seat(c).clone()),
             styles: Color::ALL.map(|c| t.style(c).to_owned()),
             rules: (t.voice(), t.unchecked(), t.stepping),
+            direct_heard: log.iter().filter(|e| matches!(e.kind, EntryKind::Direct { heard: true, .. })).count(),
             said: (log.len(), log.iter().map(|e| e.id).max(), log.iter().filter(|e| e.answered).count()),
         }
     }
@@ -188,11 +209,12 @@ impl Mark {
 pub struct Keeper {
     path: PathBuf,
     kept: Option<Mark>,
+    pub(crate) open_tab: bool,
 }
 
 impl Keeper {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, kept: None }
+        Self { path, kept: None, open_tab: false }
     }
 
     /// Continues the saved game, if there is one. Its players start with the next move.
@@ -202,6 +224,7 @@ impl Keeper {
             Ok((game, saved)) => {
                 let log = saved.log.into_iter().map(Entry::from).collect();
                 table.resume(game, saved.seats, saved.styles, log);
+                table.closing = saved.closing;
                 table.set_voice(saved.voice);
                 table.set_unchecked(saved.unchecked);
                 table.stepping = saved.stepping;
@@ -216,13 +239,13 @@ impl Keeper {
         }
     }
 
-    /// Call it every frame. A game that is over, or hasn't begun, isn't kept.
+    /// Call it every frame. Open tabs also keep fresh and finished games.
     pub fn keep(&mut self, table: &Table) -> Result<(), String> {
         let mark = Mark::of(table);
         if self.kept.as_ref() == Some(&mark) {
             return Ok(());
         }
-        let done = if mark.over || mark.moves == 0 {
+        let done = if !self.open_tab && (mark.over || mark.moves == 0) {
             match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -230,8 +253,9 @@ impl Keeper {
         } else {
             write(&self.path, table)
         };
+        done.map_err(|e| format!("The game can't be saved: {e}"))?;
         self.kept = Some(mark);
-        done.map_err(|e| format!("The game can't be saved: {e}"))
+        Ok(())
     }
 }
 
@@ -245,11 +269,19 @@ fn load(text: &str) -> Result<(Game, Saved), String> {
             game.play_unchecked(mv)?;
         }
     }
+    if let Some(white) = saved.resigned_white {
+        game.resign(color(white));
+    }
     Ok((game, saved))
 }
 
 fn write(path: &Path, table: &Table) -> std::io::Result<()> {
     let saved = Saved {
+        closing: table.closing,
+        resigned_white: match table.game.outcome() {
+            Some(Outcome::Resignation { winner }) => Some(winner == Color::Black),
+            _ => None,
+        },
         start: table.game.start().to_string(),
         kinds: table.game.start().kinds().to_vec(),
         moves: table.game.moves().iter().map(|m| (m.uci.clone(), m.legal)).collect(),

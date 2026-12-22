@@ -38,6 +38,7 @@ fn everything_comes_back() {
         entry(2, white, EntryKind::Told { host: false, heard: [true; 2] }, None, "Good luck!"),
         entry(3, white, EntryKind::Note, Some(3), "That was illegal"),
         entry(4, black, EntryKind::Said, Some(4), "Thanks for the queen."),
+        entry(5, white, EntryKind::Direct { to: white, heard: true }, None, "What now?"),
     ];
     let noted = |score: &str, verdict, better: Option<(&str, &str)>| Noted {
         score: score.parse().ok(),
@@ -71,6 +72,7 @@ fn everything_comes_back() {
         (1, By::ToOpponent(white), "Good luck!"),
         (3, By::Referee(white), "That was illegal"),
         (4, By::Player(black), "Thanks for the queen."),
+        (4, By::HostTo(white), "What now?"),
     ]);
     assert_eq!(back.remarks[1].arrows, [
         Arrow { side: white, reply: false, from: Square::G1, to: Square::F3 },

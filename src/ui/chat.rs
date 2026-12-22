@@ -1,5 +1,4 @@
-//! The chat between a person and an agent. Without a person at the board it is a read-only feed of
-//! what the agents say; without an agent it isn't there.
+//! Player chat and spectator controls for comments, discussion and move explanations.
 
 use super::ChessApp;
 use super::look::{self, BLACK, WHITE};
@@ -7,21 +6,60 @@ use super::seats::avatar;
 use crate::game::color_name;
 use crate::player::Seat;
 use crate::prompt;
-use crate::table::EntryKind;
+use crate::table::{Commentary, EntryKind};
 use cozy_chess::Color;
 use egui::{Align, Button, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2};
 
 impl ChessApp {
-    pub(super) fn chat(&mut self, ui: &mut Ui) {
+    pub(super) fn has_chat(&self) -> bool {
         let speaks = |c| matches!(self.table.seat(c), Seat::Agent { .. }) || self.table.speaker(c).is_some();
-        if !Color::ALL.into_iter().any(speaks) && self.table.log().is_empty() {
+        Color::ALL.into_iter().any(speaks) || !self.table.log().is_empty()
+    }
+
+    pub(super) fn chat(&mut self, ui: &mut Ui) {
+        if !self.has_chat() {
             return;
         }
         let partner = self.table.chat_partner();
-        ui.label(RichText::new(match partner {
+        let title = match partner {
+            _ if self.table.game.outcome().is_some() => "Post-game conversation".into(),
             Some(side) => format!("Chat with {}", self.table.seat(side).name()),
             None => "What the players say".into(),
-        }).font(look::semibold(13.5)));
+        };
+        heading(ui, &title, &mut self.chat_fullscreen);
+        if !self.table.has_human() {
+            let (mut commentary, mut discussion) = self.table.conversation();
+            ui.horizontal_wrapped(|ui| {
+                let choices = [(Commentary::All, "All moves"), (Commentary::Interesting, "Interesting only"), (Commentary::Off, "Off")];
+                let label = choices.iter().find(|(mode, _)| *mode == commentary).unwrap().1;
+                ui.label("Commentary");
+                egui::ComboBox::from_id_salt("commentary").width(128.0).selected_text(label).show_ui(ui, |ui| {
+                    for (mode, name) in choices {
+                        ui.selectable_value(&mut commentary, mode, name);
+                    }
+                }).response.on_hover_text("Move commentary");
+                look::chip(ui, &mut discussion, "Player discussion").on_hover_text("Players can talk to each other during and after the game");
+            });
+            self.table.set_conversation(commentary, discussion);
+            if commentary != Commentary::All && let Some(mv) = self.table.game.moves().last() {
+                let label = format!("Explain move · {}", mv.shown);
+                if let Some(side) = self.table.explaining() {
+                    ui.weak(format!("Waiting for {} to explain…", color_name(side)));
+                } else {
+                    ui.menu_button(label, |ui| {
+                        for side in Color::ALL {
+                            if self.table.hears(side) {
+                                let player = format!("Ask {} · {}", color_name(side), self.table.seat(side).name());
+                                if ui.button(player).clicked() {
+                                    self.table.explain_move(side);
+                                    ui.close();
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
         let writes = partner.is_some() || self.table.can_tell();
         let input = if writes { 42.0 } else { 0.0 };
         ScrollArea::vertical()
@@ -38,11 +76,13 @@ impl ChessApp {
     fn entries(&self, ui: &mut Ui) {
         for entry in self.table.log() {
             match entry.kind {
+                EntryKind::Said if entry.text.is_empty() => continue,
                 EntryKind::Said => {
                     let mv = entry.about.filter(|_| self.table.chat_partner().is_none());
                     let mv = mv.and_then(|n| self.table.game.moves().get(n - 1)).map(|m| m.shown.as_str());
                     self.say(ui, entry.from, mv, RichText::new(&entry.text));
                 }
+                EntryKind::Direct { to, .. } => direct(ui, to, &entry.text),
                 EntryKind::Told { host: true, .. } => own(ui, RichText::new(&entry.text)),
                 EntryKind::Told { host: false, .. } => {
                     let to = format!("to {}", color_name(!entry.from));
@@ -54,7 +94,8 @@ impl ChessApp {
                 }
             }
         }
-        if let Some((side, text)) = self.table.commenting() {
+        if let Some((side, text)) = self.table.commenting()
+            && (self.table.has_human() || self.table.conversation().0 == Commentary::All) {
             let text = prompt::read_answer(text).said;
             let text = if text.is_empty() { RichText::new("Commenting…").weak() } else { RichText::new(text) };
             self.say(ui, side, None, text);
@@ -62,6 +103,9 @@ impl ChessApp {
         let Some(side) = self.table.busy().filter(|s| matches!(self.table.seat(*s), Seat::Agent { .. })) else {
             return;
         };
+        if !self.table.has_human() && self.table.conversation().0 != Commentary::All && self.table.game.outcome().is_none() {
+            return;
+        }
         let live = self.table.live(side);
         let text = prompt::read_answer(&live.text).said;
         let text = if !text.is_empty() {
@@ -84,24 +128,66 @@ impl ChessApp {
     fn composer(&mut self, ui: &mut Ui) {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
             let send = ui.add_sized([58.0, 32.0], Button::new(RichText::new("Send").color(BLACK)).fill(WHITE)).clicked();
-            let hint = match Color::ALL.map(|c| self.table.hears(c)) {
-                _ if self.table.has_human() => "Message",
-                [true, true] => "Say something to both players",
-                _ => "Say something to the player",
+            let spectator = !self.table.has_human();
+            if spectator {
+                let both = Color::ALL.into_iter().all(|side| self.table.can_address(side));
+                if both || self.recipient.is_some() {
+                    let label = self.recipient.map_or("Both", color_name);
+                    egui::ComboBox::from_id_salt("recipient").width(79.0).selected_text(label).show_ui(ui, |ui| {
+                        if both {
+                            ui.selectable_value(&mut self.recipient, None, "Both");
+                        }
+                        for side in Color::ALL {
+                            if self.table.can_address(side) {
+                                ui.selectable_value(&mut self.recipient, Some(side), color_name(side));
+                            }
+                        }
+                    }).response.on_hover_text("Who receives your message");
+                }
+            }
+            let target = self.recipient.filter(|_| spectator);
+            let hint = match target {
+                Some(side) if !self.table.can_address(side) => "Choose a recipient",
+                Some(_) => "Message one player",
+                None if spectator => "Say something",
+                None => "Message",
             };
             let field = TextEdit::singleline(&mut self.draft).hint_text(hint).margin(Margin::symmetric(10, 7));
             let mut field = ui.add_sized([ui.available_width(), 32.0], field);
-            if !self.table.has_human() {
+            if !self.table.has_human() && self.table.game.outcome().is_none() {
                 field = field.on_hover_text("They read it before their next move");
             }
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if (send || entered) && !self.draft.trim().is_empty() {
-                self.table.send_chat(&std::mem::take(&mut self.draft));
+                if let Some(side) = target {
+                    if !self.table.can_address(side) {
+                        return;
+                    }
+                    self.table.send_to(side, &self.draft);
+                } else {
+                    self.table.send_chat(&self.draft);
+                }
+                self.draft.clear();
                 field.request_focus();
                 ui.ctx().request_repaint();
             }
         });
     }
+}
+
+pub(super) fn heading(ui: &mut Ui, title: &str, fullscreen: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let action = if *fullscreen { "Back to board" } else { "Fullscreen" };
+            if ui.button(action).clicked() || (*fullscreen && ui.input(|i| i.key_pressed(Key::Escape))) {
+                *fullscreen = !*fullscreen;
+                ui.ctx().request_repaint();
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(RichText::new(title).font(look::semibold(13.5))).truncate());
+            });
+        });
+    });
 }
 
 /// One message beside its player's king; a person's own are on the right, without one.
@@ -129,6 +215,10 @@ pub(super) fn bubble(ui: &mut Ui, seat: &Seat, name: &str, from: Color, about: O
             });
         });
     });
+}
+
+pub(super) fn direct(ui: &mut Ui, to: Color, text: &str) {
+    own(ui, RichText::new(format!("To {} · {text}", color_name(to))));
 }
 
 /// What the person wrote.

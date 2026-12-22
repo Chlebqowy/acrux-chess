@@ -24,6 +24,8 @@ mod replay;
 mod review;
 mod seats;
 mod speech;
+mod tabs;
+pub use tabs::Games;
 mod tiles;
 mod usage;
 pub mod workshop;
@@ -43,6 +45,8 @@ pub struct ChessApp {
     /// Which agents' programs are installed, looked up once.
     agents: Vec<(acrux::orbit::backend::BackendKind, bool)>,
     draft: String,
+    recipient: Option<Color>,
+    chat_fullscreen: bool,
     fen: String,
     message: Option<String>,
     pub review: Option<Review>,
@@ -79,6 +83,16 @@ impl ChessApp {
     /// A person against the first agent that is installed, else the first engine. Nothing runs
     /// before the first move.
     pub fn new(ctx: &Context) -> std::io::Result<Self> {
+        let mut app = Self::initial(ctx)?;
+        if let Some(folder) = state_dir() {
+            app.keep_game(folder.join("game.json"));
+            app.keep_settings(folder.join("settings.json"));
+            app.keep_pieces(folder.join("fairy.json"));
+        }
+        Ok(app)
+    }
+
+    fn initial(ctx: &Context) -> std::io::Result<Self> {
         let engines = engine::discover();
         let agents: Vec<_> = agent::KINDS.into_iter().map(|k| (k, agent::installed(k))).collect();
         let opponent = agents
@@ -90,11 +104,6 @@ impl ChessApp {
         let mut app = Self::with_players(ctx, Seat::Human, opponent, engines, agents)?;
         app.track_usage = true;
         app.table.load_models();
-        if let Some(folder) = state_dir() {
-            app.keep_game(folder.join("game.json"));
-            app.keep_settings(folder.join("settings.json"));
-            app.keep_pieces(folder.join("fairy.json"));
-        }
         Ok(app)
     }
 
@@ -115,6 +124,8 @@ impl ChessApp {
             engines,
             agents,
             draft: String::new(),
+            recipient: None,
+            chat_fullscreen: false,
             fen: String::new(),
             message: None,
             review: None,
@@ -141,16 +152,29 @@ impl ChessApp {
     /// Uses the settings in this file, and saves changes there.
     pub fn keep_settings(&mut self, path: PathBuf) {
         let settings = Settings::load(&path);
+        self.board.flipped = settings.flipped.unwrap_or(self.board.flipped);
+        self.arrows = settings.arrows;
+        self.live = settings.live;
+        self.table.set_conversation(settings.commentary, settings.discussion);
         (self.board.knight, self.board.snap) = (settings.knight, settings.snap);
         (self.speech.speed, self.speech.volume) = (settings.speed, settings.volume);
         (self.speech.voices, self.speech.own) = (settings.voices, settings.own_voices);
         self.settings = Some((path, self.current_settings()));
     }
 
+    fn default_flipped(&self) -> bool {
+        *self.table.seat(Color::White) != Seat::Human && *self.table.seat(Color::Black) == Seat::Human
+    }
+
     fn current_settings(&self) -> Settings {
+        let (commentary, discussion) = self.table.conversation();
         Settings {
+            commentary, discussion,
             knight: self.board.knight,
             snap: self.board.snap,
+            flipped: (self.board.flipped != self.default_flipped()).then_some(self.board.flipped),
+            arrows: self.arrows,
+            live: self.live,
             voices: self.speech.voices.clone(),
             own_voices: self.speech.own.clone(),
             speed: self.speech.speed,
@@ -204,7 +228,7 @@ impl ChessApp {
                     }
                 }
                 // A person who has Black sits at the bottom.
-                self.board.flipped = *self.table.seat(Color::White) != Seat::Human && *self.table.seat(Color::Black) == Seat::Human;
+                self.board.flipped = self.default_flipped();
             }
             Ok(false) => {}
             Err(why) => self.message = Some(why),
@@ -412,6 +436,15 @@ impl eframe::App for ChessApp {
 
 impl ChessApp {
     pub fn show(&mut self, ui: &mut Ui) {
+        self.draw(ui);
+        if let Some(Err(why)) = self.keeper.as_mut().map(|k| k.keep(&self.table)) {
+            self.message = Some(why);
+        }
+        self.workshop.keep(ui);
+        self.save_settings(ui.ctx());
+    }
+
+    fn draw(&mut self, ui: &mut Ui) {
         while let Ok((side, path)) = self.picked.1.try_recv() {
             let found = engine::Found { name: engine::name_of(&path), path };
             self.seat_player(side, engine_seat(&found));
@@ -424,11 +457,6 @@ impl ChessApp {
         }
         self.read_aloud();
         self.table.tick();
-        if let Some(Err(why)) = self.keeper.as_mut().map(|k| k.keep(&self.table)) {
-            self.message = Some(why);
-        }
-        self.workshop.keep(ui);
-        self.save_settings(ui.ctx());
         self.table.game.restyle(&self.workshop.library.pieces);
         self.follow_end(ui.ctx());
         self.follow_review(ui.ctx());
@@ -446,6 +474,11 @@ impl ChessApp {
             return;
         }
 
+        if self.chat_fullscreen && self.has_chat() {
+            CentralPanel::default().frame(backdrop()).show(ui, |ui| self.chat(ui));
+            return;
+        }
+        self.chat_fullscreen = false;
         side_panel("side", ui, |ui| {
             self.status(ui);
             let near = if self.board.flipped { Color::Black } else { Color::White };

@@ -23,6 +23,8 @@ pub enum EntryKind {
     /// In a game without a person, what the person watching says to both players, or one player (`from`) to
     /// the other; and which side has heard it.
     Told { host: bool, heard: [bool; 2] },
+    /// A spectator message addressed to one player only.
+    Direct { to: Color, heard: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +61,20 @@ pub enum Voice {
     Auto,
     Agent(BackendKind),
     Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Commentary {
+    #[default]
+    All,
+    Interesting,
+    Off,
+}
+
+struct Explanation {
+    id: u64,
+    side: Color,
+    ply: usize,
 }
 
 /// A comment on an engine's move that is being written.
@@ -113,6 +129,8 @@ struct Ahead {
 pub struct Table {
     /// The game as shown.
     pub game: Game,
+    /// Latest post-game reply from each player.
+    pub(crate) closing: [Option<u64>; 2],
     seats: [Seat; 2],
     workers: [Option<Worker>; 2],
     pending: Option<Pending>,
@@ -143,6 +161,9 @@ pub struct Table {
     voice: Voice,
     voices: [Option<Worker>; 2],
     comment: Option<Comment>,
+    commentary: Commentary,
+    discussion: bool,
+    explanation: Option<Explanation>,
     /// The line behind the engine's latest move.
     plan: Option<Line>,
     /// Why play stopped; [`Table::retry`] goes on.
@@ -164,6 +185,7 @@ impl Table {
         Ok(Self {
             game: Game::default(),
             seats: [white, black],
+            closing: [None; 2],
             workers: [None, None],
             pending: None,
             next_id: 1,
@@ -183,6 +205,9 @@ impl Table {
             voice: Voice::default(),
             voices: [None, None],
             comment: None,
+            commentary: Commentary::All,
+            discussion: true,
+            explanation: None,
             plan: None,
             trouble: None,
             log: Vec::new(),
@@ -288,6 +313,7 @@ impl Table {
             && (self.ahead.is_some() || (self.pending.is_none() && self.trouble.is_none() && !self.step) || self.paused)
             && self.trouble().is_none()
             && self.busy().is_none()
+            && self.explanation.is_none()
             && (self.paused || self.stepping)
     }
 
@@ -301,6 +327,101 @@ impl Table {
         }
     }
 
+    pub fn conversation(&self) -> (Commentary, bool) {
+        (self.commentary, self.discussion)
+    }
+
+    pub fn set_conversation(&mut self, commentary: Commentary, discussion: bool) {
+        if self.conversation() != (commentary, discussion) {
+            self.forget_ahead();
+            self.commentary = commentary;
+            self.discussion = discussion;
+        }
+    }
+
+    fn talks_to_opponent(&self, side: Color) -> bool {
+        self.discussion && !self.has_human() && self.hears(!side)
+    }
+
+    fn host_waiting(&self, side: Color, before: u64) -> bool {
+        self.log.iter().any(|e| e.id < before && match e.kind {
+            EntryKind::Told { host: true, heard } => !heard[side as usize],
+            EntryKind::Direct { to, heard } => to == side && !heard,
+            _ => false,
+        })
+    }
+
+    fn move_comment(&self, side: Color, text: String) -> String {
+        if self.has_human() {
+            return text;
+        }
+        let marked = text.strip_prefix("INTERESTING:");
+        if self.commentary == Commentary::All || self.host_waiting(side, self.shown[side as usize])
+            || (self.commentary == Commentary::Interesting && marked.is_some())
+        {
+            if let Some(comment) = marked { comment.trim().to_owned() } else { text }
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn explaining(&self) -> Option<Color> {
+        self.explanation.as_ref().map(|e| e.side)
+    }
+
+    /// Use the selected player's session, but never handle this answer as a move.
+    pub fn explain_move(&mut self, side: Color) {
+        let ply = self.game.moves().len();
+        if self.has_human() || !self.hears(side) || ply == 0 || self.explanation.is_some() {
+            return;
+        }
+        self.forget_ahead();
+        let mv = &self.game.moves()[ply - 1];
+        let request = format!(
+            "A spectator asks you as {} to explain {}'s move {}. Give a brief, concrete explanation of its purpose \
+             and consequences from your perspective. Only answer the spectator. Do not play a move, use tools, \
+             or send protocol lines.\n{}", color_name(side), color_name(mv.by), mv.shown, prompt::describe(&self.game)
+        );
+        let id = self.new_id();
+        let agent = matches!(self.seat(side), Seat::Agent { .. });
+        let (seat, briefing) = if agent {
+            (self.seat(side).clone(), prompt::briefing(side, &self.seat(!side).described(), false, self.checked(), &self.chat_for(side)))
+        } else {
+            let Some(voice) = self.speaker(side) else { return };
+            (voice, prompt::voice_briefing(&self.seat(side).name(), side, &self.seat(!side).described()))
+        };
+        let ask = Ask { id, briefing, prompt: request, game: self.game.clone() };
+        let slot = if agent { &mut self.workers } else { &mut self.voices };
+        let worker = &mut slot[side as usize];
+        if worker.is_none() {
+            *worker = Worker::spawn(&self.rt, &seat, self.reporter.clone());
+        }
+        if worker.as_ref().is_some_and(|w| w.ask(ask)) {
+            self.explanation = Some(Explanation { id, side, ply });
+        } else {
+            self.note(side, EntryKind::Note, "Could not request an explanation.".into());
+        }
+    }
+
+    fn hear_explanation(&mut self, say: Say) {
+        let (kind, text) = match say {
+            Say::Done(text) => {
+                let answer = prompt::read_answer(&text);
+                if answer.said.is_empty() {
+                    (EntryKind::Note, "No explanation received.".into())
+                } else {
+                    (EntryKind::Said, answer.said)
+                }
+            }
+            Say::Failed(why) => (EntryKind::Note, why),
+            _ => return,
+        };
+        if let Some(Explanation { side, ply, .. }) = self.explanation.take() {
+            let id = self.new_id();
+            self.log.push(Entry { id, from: side, kind, text, about: Some(ply), arrows: Vec::new(), answered: true });
+        }
+    }
+
     pub fn voice(&self) -> Voice {
         self.voice
     }
@@ -308,6 +429,9 @@ impl Table {
     pub fn set_voice(&mut self, voice: Voice) {
         if self.voice != voice {
             self.forget_ahead();
+            if self.explaining().is_some_and(|side| matches!(self.seat(side), Seat::Engine { .. })) {
+                self.explanation = None;
+            }
             self.voice = voice;
             self.voices = [None, None];
             self.comment = None;
@@ -359,8 +483,14 @@ impl Table {
             || matches!((self.seat(side), &seat), (Seat::Agent { kind: a, model: m, .. }, Seat::Agent { kind: b, model: n, .. }) if a == b && m == n);
         if !same {
             // What the person watching said goes for the new player too.
-            self.log.retain(|e| matches!(e.kind, EntryKind::Told { host: true, .. }));
-            self.log.iter_mut().for_each(|e| e.kind = EntryKind::Told { host: true, heard: [false; 2] });
+            self.log.retain_mut(|e| match &mut e.kind {
+                EntryKind::Told { host: true, heard } => {
+                    *heard = [false; 2];
+                    true
+                }
+                EntryKind::Direct { to, .. } => *to != side && seat != Seat::Human,
+                _ => false,
+            });
         }
         self.stop();
         self.workers = [None, None];
@@ -394,6 +524,7 @@ impl Table {
         self.live = Default::default();
         self.log.clear();
         self.paused = false;
+        self.closing = [None; 2];
         self.game = game;
     }
 
@@ -413,6 +544,14 @@ impl Table {
     /// Drops the awaited answer, and with it the player that was working on it.
     fn stop(&mut self) {
         self.forget_ahead();
+        if let Some(explanation) = self.explanation.take() {
+            let i = explanation.side as usize;
+            if matches!(self.seats[i], Seat::Agent { .. }) {
+                self.workers[i] = None;
+            } else {
+                self.voices[i] = None;
+            }
+        }
         self.going = false;
         self.trouble = None;
         self.step = false;
@@ -443,6 +582,7 @@ impl Table {
 
     /// Takes back the last move; against a machine, back to the person's own turn.
     pub fn undo(&mut self) {
+        self.closing = [None; 2];
         self.stop();
         // What was said about moves taken back stays readable, but isn't about the next ones.
         let left = self.game.moves().len().saturating_sub(1);
@@ -483,9 +623,47 @@ impl Table {
         matches!(self.seat(side), Seat::Agent { .. }) || self.speaker(side).is_some()
     }
 
-    /// Whether a person who only watches can say something to the players.
+    pub fn can_address(&self, side: Color) -> bool {
+        !self.has_human() && (matches!(self.seat(side), Seat::Agent { .. })
+            || (self.game.outcome().is_none() && self.speaker(side).is_some()))
+    }
+
     pub fn can_tell(&self) -> bool {
-        !self.has_human() && self.game.outcome().is_none() && Color::ALL.into_iter().any(|c| self.hears(c))
+        Color::ALL.into_iter().any(|side| self.can_address(side))
+    }
+
+    pub fn send_to(&mut self, to: Color, text: &str) {
+        if self.can_address(to) && !text.trim().is_empty() {
+            self.forget_ahead();
+            self.note(to, EntryKind::Direct { to, heard: false }, text.trim().into());
+        }
+    }
+
+    /// One closing line each, then one response per player when the spectator writes again.
+    /// Only a host message can start another round.
+    fn post_game(&self) -> Option<Color> {
+        let outcome = self.game.outcome()?;
+        let first = outcome.winner().map_or(self.game.turn(), |winner| !winner);
+        [first, !first].into_iter().find(|&side| {
+            matches!(self.seat(side), Seat::Agent { .. })
+                && (((self.has_human() || self.discussion) && self.closing[side as usize].is_none())
+                    || self.host_waiting(side, self.next_id))
+        })
+    }
+
+    fn discuss(&mut self, side: Color) {
+        let messages = self.unanswered();
+        let mut request = self.news(side);
+        let other = self.closing[(!side) as usize];
+        // Share the opening exchange only. Never forward a reply to a directed question.
+        if self.discussion && self.closing[side as usize].is_none()
+            && let Some(line) = self.log.iter().find(|e| Some(e.id) == other)
+            && !self.log.iter().any(|e| e.id < line.id && matches!(e.kind, EntryKind::Direct { to, .. } if to == !side))
+        {
+            request += &prompt::news(&[], std::slice::from_ref(&line.text));
+        }
+        request += &prompt::post_game(&self.game, side, (self.discussion || self.has_human()) && self.closing[side as usize].is_none(), &messages);
+        self.ask(side, None, messages.len(), Words::default(), request);
     }
 
     /// `by` is `None` for the person watching.
@@ -497,23 +675,29 @@ impl Table {
     /// What `side` hasn't heard yet, to go ahead of its next request.
     fn news(&mut self, side: Color) -> String {
         self.shown[side as usize] = self.next_id;
-        let (mut host, mut opponent) = (Vec::new(), Vec::new());
+        let (mut host, mut opponent, mut direct) = (Vec::new(), Vec::new(), Vec::new());
         for entry in &self.log {
+            if matches!(entry.kind, EntryKind::Direct { to, heard: false } if to == side) {
+                direct.push(entry.text.clone());
+            }
             if let EntryKind::Told { host: by_host, heard } = entry.kind
+                && (by_host || self.discussion)
                 && !heard[side as usize]
             {
                 if by_host { &mut host } else { &mut opponent }.push(entry.text.clone());
             }
         }
-        prompt::news(&host, &opponent)
+        prompt::news(&host, &opponent) + &prompt::direct(&direct)
     }
 
     /// `side` has reacted to what it was shown last.
     fn has_heard(&mut self, side: Color) {
         let shown = self.shown[side as usize];
         for entry in self.log.iter_mut().filter(|e| e.id < shown) {
-            if let EntryKind::Told { heard, .. } = &mut entry.kind {
-                heard[side as usize] = true;
+            match &mut entry.kind {
+                EntryKind::Told { heard, .. } => heard[side as usize] = true,
+                EntryKind::Direct { to, heard } if *to == side => *heard = true,
+                _ => {}
             }
         }
     }
@@ -553,7 +737,7 @@ impl Table {
 
     /// Starts on the next move unseen, once all of the last one is there.
     fn look_ahead(&mut self) -> bool {
-        let idle = self.pending.is_none() && self.comment.is_none() && self.trouble.is_none() && !self.step;
+        let idle = self.explanation.is_none() && self.pending.is_none() && self.comment.is_none() && self.trouble.is_none() && !self.step;
         let wanted = self.may_look_ahead && self.going && self.in_layers() && !self.paused && !self.has_human();
         if !idle || !wanted || self.ahead.is_some() || self.game.outcome().is_some() {
             return false;
@@ -618,15 +802,22 @@ impl Table {
                     }
                 }
                 // Anything else is from a player that was stopped.
+                Report::Say { id, say } if self.explanation.as_ref().is_some_and(|e| e.id == id) => self.hear_explanation(say),
                 Report::Say { id, say } if self.comment.as_ref().is_some_and(|c| c.id == id) => self.hear_comment(say),
                 Report::Say { id, say } if self.pending.as_ref().is_some_and(|p| p.id == id) => self.hear(say),
                 Report::Say { .. } => {}
             }
         }
-        if self.pending.is_some() || self.trouble.is_some() {
+        if self.pending.is_some() || self.explanation.is_some() || self.trouble.is_some() {
             return;
         }
         let side = self.game.turn();
+        if self.game.outcome().is_some() && !self.inside && self.comment.is_none()
+            && let Some(speaker) = self.post_game()
+        {
+            self.discuss(speaker);
+            return;
+        }
         // An engine's next move waits for the comment on its last one, or they would pile up.
         let behind = self.comment.as_ref().is_some_and(|c| c.side == side);
         let moves = self.game.outcome().is_none()
@@ -654,7 +845,11 @@ impl Table {
             let agent = matches!(self.seat(side), Seat::Agent { .. });
             let messages = if agent { self.unanswered() } else { Vec::new() };
             let news = if agent { self.news(side) } else { String::new() };
-            let prompt = news + &prompt::move_request(&self.game, side, self.checked(), !self.has_human(), self.style(side), &messages);
+            let mut prompt = news;
+            if agent && !self.has_human() {
+                prompt += &prompt::conversation(self.commentary, self.talks_to_opponent(side));
+            }
+            prompt += &prompt::move_request(&self.game, side, self.checked(), !self.has_human() && self.commentary == Commentary::All, self.style(side), &messages);
             self.ask(side, Some(1), messages.len(), Words::default(), prompt);
         }
     }
@@ -664,8 +859,11 @@ impl Table {
     fn chat_for(&self, side: Color) -> Vec<ChatLine> {
         let line = |e: &Entry| {
             let who = match e.kind {
+                EntryKind::Said if e.text.is_empty() => return None,
+                EntryKind::Told { host: false, .. } if !self.discussion => return None,
                 EntryKind::Said if e.answered && e.from == side => Who::You,
                 EntryKind::Said if e.answered && *self.seat(e.from) == Seat::Human => Who::Opponent,
+                EntryKind::Direct { to, heard: true } if to == side => Who::HostToYou,
                 EntryKind::Told { heard, .. } if !heard[side as usize] => return None,
                 EntryKind::Told { host: true, .. } => Who::Host,
                 EntryKind::Told { .. } if e.from == side => Who::YouToOpponent,
@@ -681,10 +879,7 @@ impl Table {
         let id = self.next_id;
         self.next_id += 1;
         let chat = self.chat_for(side);
-        let mut briefing = prompt::briefing(side, &self.seat(!side).described(), self.chat_partner().is_some(), self.checked(), &chat);
-        if !self.has_human() && self.hears(!side) {
-            briefing += prompt::TALK;
-        }
+        let briefing = prompt::briefing(side, &self.seat(!side).described(), self.chat_partner().is_some(), self.checked(), &chat);
         let ask = Ask { id, briefing, prompt, game: self.game.clone() };
 
         if let Seat::Engine { path, .. } = self.seat(side)
@@ -745,6 +940,18 @@ impl Table {
             Some(text.to_owned())
         };
         let Some(tries) = tries else {
+            if self.game.outcome().is_some() {
+                let line = if said.said.is_empty() { said.told } else { said.said };
+                if line.is_empty() {
+                    self.trouble = Some(format!("{} sent no post-game message", self.seat(side).name()));
+                    return;
+                }
+                self.mark_answered(messages);
+                self.has_heard(side);
+                self.note(side, EntryKind::Said, line);
+                self.closing[side as usize] = Some(self.next_id - 1);
+                return;
+            }
             self.settle(side, messages, said, Vec::new());
             return;
         };
@@ -786,10 +993,11 @@ impl Table {
 
     /// The agent has dealt with the messages it was shown.
     fn settle(&mut self, side: Color, messages: usize, words: Words, arrows: Vec<Arrow>) {
+        let said = self.move_comment(side, words.said);
+        let told = words.told;
         self.mark_answered(messages);
         self.has_heard(side);
-        let Words { said, told } = words;
-        if !said.is_empty() {
+        if !said.is_empty() || !arrows.is_empty() {
             self.note(side, EntryKind::Said, said);
             let ply = self.game.moves().len();
             if let Some(entry) = self.log.last_mut()
@@ -799,7 +1007,7 @@ impl Table {
                 entry.arrows = arrows;
             }
         }
-        if !told.is_empty() && !self.has_human() && self.hears(!side) {
+        if !told.is_empty() && self.talks_to_opponent(side) {
             self.tell(Some(side), told);
         }
     }
@@ -821,10 +1029,14 @@ impl Table {
         let (briefing, prompt) = if !person {
             let line = plan.as_ref().map(|p| self.game.after(ply - 1).line(&p.moves, 5).1).unwrap_or_default();
             let score = plan.map(|p| p.score.to_string());
-            let talk = if self.hears(!side) { prompt::TALK } else { "" };
+            let discussion = self.talks_to_opponent(side);
+            if self.commentary == Commentary::Off && !discussion && !self.host_waiting(side, self.next_id) {
+                return;
+            }
+            let instructions = prompt::conversation(self.commentary, discussion);
             (
-                prompt::voice_briefing(&name, side, &self.seat(!side).described()) + talk,
-                self.news(side) + &prompt::voice_request(&self.game, score.as_deref(), &line),
+                prompt::voice_briefing(&name, side, &self.seat(!side).described()),
+                self.news(side) + &prompt::voice_request(&self.game, score.as_deref(), &line) + &instructions,
             )
         } else if moved {
             (prompt::voice_chat_briefing(&name, side, &chat), prompt::voice_chat_request(&self.game, &messages))
@@ -856,18 +1068,22 @@ impl Table {
                 self.mark_answered(messages);
                 let answer = prompt::read_answer(&text);
                 let arrows = ply.map_or(Vec::new(), |ply| self.sensible(side, ply, &answer.arrows, &answer.replies));
+                let text = self.move_comment(side, answer.said);
                 self.has_heard(side);
-                let text = answer.said;
                 // In a game between machines the answer to the move may be there already.
                 let later = |e: &Entry| e.about.is_some_and(|n| ply.is_some_and(|ply| n > ply));
                 let at = self.log.iter().position(later).unwrap_or(self.log.len());
-                let id = self.new_id();
-                self.log.insert(at, Entry { id, from: side, kind: EntryKind::Said, text, about: ply, arrows, answered: true });
-                if !answer.told.is_empty() && !self.has_human() && self.hears(!side) {
+                let mut next = at;
+                if !text.is_empty() || !arrows.is_empty() {
+                    let id = self.new_id();
+                    self.log.insert(at, Entry { id, from: side, kind: EntryKind::Said, text, about: ply, arrows, answered: true });
+                    next += 1;
+                }
+                if !answer.told.is_empty() && self.talks_to_opponent(side) {
                     self.tell(Some(side), answer.told);
                     // It belongs to the comment, which may be further up.
                     if let Some(entry) = self.log.pop() {
-                        self.log.insert(at + 1, entry);
+                        self.log.insert(next, entry);
                     }
                 }
             }
