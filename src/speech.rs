@@ -4,6 +4,7 @@
 
 use crate::game::Kind;
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::PathBuf;
@@ -36,9 +37,34 @@ pub fn discover() -> Option<Kokoro> {
     })
 }
 
+/// One or more of Kokoro's voices and their shares, which needn't add up to anything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Blend(pub Vec<(String, f32)>);
+
+impl Blend {
+    pub const MOST: usize = 4;
+
+    pub fn of(voice: &str) -> Self {
+        Self(vec![(voice.to_owned(), 1.0)])
+    }
+
+    /// The parts that are heard. Never empty: if nothing has a share, all have the same.
+    fn parts(&self) -> Vec<(String, f32)> {
+        let heard: Vec<_> = self.0.iter().filter(|(_, share)| *share > 0.0).cloned().collect();
+        if heard.is_empty() { self.0.iter().map(|(name, _)| (name.clone(), 1.0)).collect() } else { heard }
+    }
+
+    /// How much of the voice is part `n`, in percent.
+    pub fn percent(&self, n: usize) -> u32 {
+        let total: f32 = self.0.iter().map(|(_, share)| share).sum();
+        let part = if total > 0.0 { self.0[n].1 / total } else { 1.0 / self.0.len() as f32 };
+        (part * 100.0).round() as u32
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
-    pub voice: String,
+    pub voice: Blend,
     pub speed: f32,
     pub volume: f32,
 }
@@ -268,7 +294,7 @@ impl Helper {
 
     async fn speak(&mut self, text: &str, style: &Style) -> Result<PathBuf> {
         let job = serde_json::json!({
-            "text": text, "voice": style.voice, "speed": style.speed, "volume": style.volume,
+            "text": text, "voices": style.voice.parts(), "speed": style.speed, "volume": style.volume,
         });
         self.stdin.write_all(format!("{job}\n").as_bytes()).await.context("Kokoro stopped")?;
         self.stdin.flush().await?;
@@ -468,6 +494,16 @@ mod tests {
     }
 
     #[test]
+    fn shares_of_a_blend() {
+        let mut blend = Blend(vec![("af_heart".into(), 0.9), ("bm_george".into(), 0.3)]);
+        assert_eq!((blend.percent(0), blend.percent(1), blend.parts().len()), (75, 25, 2));
+        blend.0[0].1 = 0.0;
+        assert_eq!((blend.percent(1), blend.parts()), (100, vec![("bm_george".to_owned(), 0.3)]));
+        blend.0[1].1 = 0.0;
+        assert_eq!((blend.percent(0), blend.parts().len()), (50, 2));
+    }
+
+    #[test]
     fn says_the_names_of_fairy_pieces() {
         let mut kind = Kind { letter: 'A', name: "Knook".into(), look: 0, pictures: Default::default(), rule: Default::default(), value: None, moves: Vec::new(), captures: None };
         let kinds = [kind.clone(), { kind.letter = 'D'; kind.name = "Dragon".into(); kind }];
@@ -495,7 +531,7 @@ mod tests {
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let speaker = Speaker::start(rt.handle(), kokoro, Arc::new(|| {}));
-        let style = Style { voice: "am_fenrir".into(), speed: 1.3, volume: 0.0 };
+        let style = Style { voice: Blend(vec![("am_fenrir".into(), 0.7), ("bf_emma".into(), 0.2)]), speed: 1.3, volume: 0.0 };
         let wait = |limit: u64, done: &dyn Fn() -> bool| {
             let started = std::time::Instant::now();
             while !done() {

@@ -54,7 +54,7 @@ pub struct ChessApp {
     /// Where the unfinished game is kept. `None` in tests.
     keeper: Option<Keeper>,
     /// Where the settings are kept, likewise.
-    settings: Option<PathBuf>,
+    settings: Option<(PathBuf, Settings)>,
     pub speech: speech::Speech,
     pub workshop: workshop::Workshop,
     /// Off in tests, which mustn't ask anyone's account.
@@ -130,14 +130,40 @@ impl ChessApp {
 
     /// Uses the settings in this file, and saves changes there.
     pub fn keep_settings(&mut self, path: PathBuf) {
-        Settings { knight: self.board.knight, snap: self.board.snap } = Settings::load(&path);
-        self.settings = Some(path);
+        let settings = Settings::load(&path);
+        (self.board.knight, self.board.snap) = (settings.knight, settings.snap);
+        (self.speech.speed, self.speech.volume) = (settings.speed, settings.volume);
+        self.speech.voices = settings.voices;
+        self.settings = Some((path, self.current_settings()));
+    }
+
+    fn current_settings(&self) -> Settings {
+        Settings {
+            knight: self.board.knight,
+            snap: self.board.snap,
+            voices: self.speech.voices.clone(),
+            speed: self.speech.speed,
+            volume: self.speech.volume,
+        }
+    }
+
+    /// Saves them if they were changed, once a slider is let go.
+    fn save_settings(&mut self, ctx: &Context) {
+        let now = self.current_settings();
+        let Some((path, saved)) = self.settings.as_mut().filter(|(_, saved)| *saved != now) else { return };
+        if ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let result = now.save(path);
+        *saved = now;
+        if let Err(why) = result {
+            self.message = Some(format!("The settings can't be saved: {why}"));
+        }
     }
 
     fn arrow_menu(&mut self, ui: &mut Ui, size: egui::Vec2) {
         MenuButton::from_button(Button::new("Arrows").min_size(size)).ui(ui, |ui| {
             ui.label("A knight goes");
-            let before = (self.board.knight, self.board.snap);
             for way in board::Knight::ALL {
                 ui.radio_value(&mut self.board.knight, way, way.name());
             }
@@ -148,12 +174,6 @@ impl ChessApp {
             }
             ui.checkbox(&mut self.board.snap, "Snap to legal moves")
                 .on_hover_text("An arrow you draw from a piece ends on the nearest square it can go to");
-            if (self.board.knight, self.board.snap) != before
-                && let Some(path) = &self.settings
-                && let Err(why) = (Settings { knight: self.board.knight, snap: self.board.snap }).save(path)
-            {
-                self.message = Some(format!("The settings can't be saved: {why}"));
-            }
         });
     }
 
@@ -391,6 +411,7 @@ impl ChessApp {
             self.message = Some(why);
         }
         self.workshop.keep(ui);
+        self.save_settings(ui.ctx());
         self.table.game.restyle(&self.workshop.library.pieces);
         self.follow_end(ui.ctx());
         self.follow_review(ui.ctx());

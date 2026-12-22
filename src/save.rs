@@ -1,5 +1,6 @@
 //! The unfinished game on disk, so that closing the window doesn't lose it, and the settings.
 
+use crate::speech::Blend;
 use crate::game::{Game, Kind};
 use crate::player::Seat;
 use crate::table::{Arrow, Entry, EntryKind, Table, Voice};
@@ -18,17 +19,35 @@ pub fn state_dir() -> Option<PathBuf> {
 }
 
 /// What the user prefers, whatever the game.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub knight: Knight,
     pub snap: bool,
+    /// White's voice and Black's.
+    pub voices: [Blend; 2],
+    pub speed: f32,
+    pub volume: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let voices = ["am_fenrir", "bm_george"].map(Blend::of);
+        Self { knight: Knight::default(), snap: false, voices, speed: 1.1, volume: 1.0 }
+    }
 }
 
 impl Settings {
     /// The usual ones if there are none, or they can't be read.
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        let read = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Self>(&text).ok());
+        let mut settings = read.unwrap_or_default();
+        for (blend, usual) in settings.voices.iter_mut().zip(Self::default().voices) {
+            if blend.0.is_empty() {
+                *blend = usual;
+            }
+        }
+        settings
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {

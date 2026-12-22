@@ -3,7 +3,8 @@
 use super::ChessApp;
 use crate::game::color_name;
 use crate::player::Seat;
-use crate::speech::{with_names, Kokoro, Speaker, Style, discover};
+use crate::save::Settings;
+use crate::speech::{Blend, Kokoro, Speaker, Style, discover, with_names};
 use crate::table::EntryKind;
 use cozy_chess::Color;
 use egui::containers::menu::MenuButton;
@@ -15,8 +16,8 @@ pub struct Speech {
     kokoro: Option<Kokoro>,
     speaker: Option<Speaker>,
     /// One for each side, so that listeners can tell them apart.
-    voices: [String; 2],
-    speed: f32,
+    pub voices: [Blend; 2],
+    pub speed: f32,
     pub volume: f32,
     /// Entries below this id were read or skipped.
     next: u64,
@@ -26,13 +27,14 @@ pub struct Speech {
 
 impl Default for Speech {
     fn default() -> Self {
+        let usual = Settings::default();
         Self {
             on: false,
             kokoro: discover(),
             speaker: None,
-            voices: ["am_fenrir", "bm_george"].map(str::to_owned),
-            speed: 1.1,
-            volume: 1.0,
+            voices: usual.voices,
+            speed: usual.speed,
+            volume: usual.volume,
             next: 0,
             next_ahead: 0,
         }
@@ -112,27 +114,59 @@ impl ChessApp {
             }
             let known = self.speech.speaker.as_ref().map(Speaker::voices).unwrap_or_default();
             for side in Color::ALL {
-                let voice = &mut self.speech.voices[side as usize];
-                ui.horizontal(|ui| {
-                    let label = ui.label(color_name(side));
-                    let menu = ComboBox::from_id_salt(("speech", side as usize)).selected_text(title_of(voice)).width(200.0);
-                    let menu = menu.show_ui(ui, |ui| {
-                        if known.is_empty() {
-                            ui.weak(if on { "Loading…" } else { "Turn speech on to see the voices" });
-                        }
-                        for name in &known {
-                            ui.selectable_value(voice, name.clone(), title_of(name));
-                        }
-                    });
-                    menu.response.labelled_by(label.id);
-                });
+                blend_menu(ui, side, &mut self.speech.voices[side as usize], &known, on);
             }
+            ui.separator();
             ui.add(Slider::new(&mut self.speech.speed, 0.7..=1.6).text("Speed"));
             ui.add(Slider::new(&mut self.speech.volume, 0.0..=1.0).text("Volume"));
             if ui.add_enabled(self.speech.open() > 0, Button::new("Skip")).clicked() {
                 self.speech.stop();
             }
         });
+    }
+}
+
+/// The voices of one side, each with its share if there are several.
+fn blend_menu(ui: &mut Ui, side: Color, blend: &mut Blend, known: &[String], on: bool) {
+    let mut gone = None;
+    let several = blend.0.len() > 1;
+    for n in 0..blend.0.len() {
+        let percent = blend.percent(n);
+        let (voice, share) = &mut blend.0[n];
+        ui.horizontal(|ui| {
+            let title = if n == 0 { color_name(side) } else { "with" };
+            let label = ui.add_sized([38.0, 20.0], egui::Label::new(title));
+            let menu = ComboBox::from_id_salt(("speech", side as usize, n)).selected_text(title_of(voice)).width(190.0);
+            let menu = menu.show_ui(ui, |ui| {
+                if known.is_empty() {
+                    ui.weak(if on { "Loading…" } else { "Turn speech on to see the voices" });
+                }
+                for name in known {
+                    ui.selectable_value(voice, name.clone(), title_of(name));
+                }
+            });
+            menu.response.labelled_by(label.id);
+            if several {
+                ui.spacing_mut().slider_width = 80.0;
+                ui.add(Slider::new(share, 0.0..=1.0).show_value(false)).on_hover_text("How much of this voice is heard");
+                ui.add_sized([34.0, 20.0], egui::Label::new(format!("{percent}%")));
+                if ui.small_button("×").on_hover_text("Take this voice out").clicked() {
+                    gone = Some(n);
+                }
+            }
+        });
+    }
+    if let Some(n) = gone {
+        blend.0.remove(n);
+    }
+    // Something other than what is in it already.
+    let other = known.iter().find(|name| blend.0.iter().all(|(n, _)| n != *name));
+    let more = ui.add_enabled(blend.0.len() < Blend::MOST && other.is_some(), Button::new(format!("Blend {}'s voice", color_name(side))));
+    let why = if known.is_empty() { "Turn speech on first" } else { "Four voices are the most" };
+    if more.on_hover_text("Mixes another voice into it").on_disabled_hover_text(why).clicked()
+        && let Some(name) = other
+    {
+        blend.0.push((name.clone(), 1.0));
     }
 }
 

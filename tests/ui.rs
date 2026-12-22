@@ -580,3 +580,24 @@ fn checkers_come_in_pairs_and_jump() {
     assert_eq!((m.uci.as_str(), m.more.len()), ("c3e5c7", 1));
     shot(&mut h, "checker-taken");
 }
+
+#[test]
+fn blended_voices_are_kept() {
+    use acrux_chess::save::Settings;
+    use acrux_chess::speech::Blend;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut wanted = Settings::default();
+    wanted.voices[0] = Blend(vec![("af_heart".into(), 0.9), ("bm_george".into(), 0.45), ("am_fenrir".into(), 0.2)]);
+    wanted.save(&path).unwrap();
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_settings(path.clone());
+    click(&mut h, &["Speech"]);
+    shot(&mut h, "blend");
+    // The last one is taken out again.
+    h.get_all_by_label("×").last().unwrap().click();
+    h.run_steps(4);
+    wanted.voices[0].0.pop();
+    assert_eq!(h.state().as_ref().unwrap().speech.voices, wanted.voices);
+    assert_eq!(Settings::load(&path), wanted);
+}

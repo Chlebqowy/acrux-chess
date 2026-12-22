@@ -1,4 +1,4 @@
-# Reads {"text", "voice", "speed", "volume"} lines, answers each with {"file"} or {"error"}.
+# Reads {"text", "voices": [[name, share], ...], "speed", "volume"} lines, answers each with {"file"} or {"error"}.
 import json, os, sys, wave
 
 out = os.fdopen(os.dup(1), "w", buffering=1)
@@ -21,8 +21,12 @@ print(json.dumps({"voices": voices}), file=out)
 for number, line in enumerate(sys.stdin):
     try:
         job = json.loads(line)
-        language = "en-gb" if job["voice"].startswith("b") else "en-us"
-        audio, rate = kokoro.create(job["text"], voice=job["voice"], speed=job["speed"], lang=language)
+        parts = job["voices"]
+        # The accent of the voice with the largest share.
+        language = "en-gb" if max(parts, key=lambda p: p[1])[0].startswith("b") else "en-us"
+        total = sum(share for _, share in parts)
+        blend = sum(kokoro.get_voice_style(name) * (share / total) for name, share in parts)
+        audio, rate = kokoro.create(job["text"], voice=blend.astype(numpy.float32), speed=job["speed"], lang=language)
         audio = numpy.clip(audio * job["volume"], -1, 1)
         path = os.path.join(target, f"{number}.wav")
         with wave.open(path, "wb") as file:
