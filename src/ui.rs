@@ -43,7 +43,7 @@ pub struct ChessApp {
     pub review: Option<Review>,
     /// The review fills the window; otherwise it only accompanies the game.
     reviewing: bool,
-    /// Review games without a person while they are played.
+    /// Review the game while it is played.
     live: bool,
     /// Play illegal moves too, in games without a person.
     loose: bool,
@@ -248,18 +248,25 @@ impl ChessApp {
         }
     }
 
-    /// Only for games without a person.
     fn options(&mut self, ui: &mut Ui) {
-        if self.table.has_human() {
-            return;
-        }
+        let alone = !self.table.has_human();
         ui.horizontal_wrapped(|ui| {
-            look::chip(ui, &mut self.table.stepping, "Move by move").on_hover_text("Every move waits for you");
+            if alone {
+                look::chip(ui, &mut self.table.stepping, "Move by move").on_hover_text("Every move waits for you");
+            }
             ui.add_enabled_ui(!self.engines.is_empty(), |ui| {
                 look::chip(ui, &mut self.live, "Live review")
-                    .on_hover_text("An engine judges each move as it is played")
+                    .on_hover_text(if alone {
+                        "An engine judges each move as it is played"
+                    } else {
+                        "An engine judges each move as it is played. You also see who stands better, which is a help"
+                    })
                     .on_disabled_hover_text("Needs a UCI engine");
             });
+            // The rest is for games without a person.
+            if !alone {
+                return;
+            }
             look::chip(ui, &mut self.arrows, "Idea arrows").on_hover_text("Solid: what the players are aiming at. Dashed: what they expect from the opponent.");
             let loose = look::chip(ui, &mut self.loose, "Allow illegal moves").on_hover_text(
                 "Moves aren't checked: a piece goes wherever the player says. Losing the king ends the game.",
@@ -280,7 +287,6 @@ impl ChessApp {
     }
 
     fn moves(&mut self, ui: &mut Ui) {
-        // Verdicts belong to the live review; a game with a person has none.
         let game = &self.table.game;
         let clicked = tiles::moves(ui, game, self.review.as_ref(), game.moves().len(), 118.0);
         if let (Some(ply), Some(review)) = (clicked, &mut self.review) {

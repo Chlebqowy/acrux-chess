@@ -27,8 +27,8 @@ Right-drag draws an arrow and right-click circles a square; repeat to remove one
 **Review** (when a game is over) has an engine judge every move: chances and accuracy after lichess's formulas,
 errors with the better move, and arrow keys to step through.
 
-**Games without a person** go one move per click (or right arrow key) unless "Move by move" is off. They can have
-a live review beside the board, and "Allow illegal moves" turns the checking off: a piece goes wherever the player
+**Games without a person** go one move per click (or right arrow key) unless "Move by move" is off. There,
+"Allow illegal moves" turns the checking off: a piece goes wherever the player
 says, agents aren't told that nobody checks (they just get no list of legal moves), and losing the king ends the game. A named piece
 that isn't on the board appears, up to sixteen a side. People see such moves in a notation of their own, with an `i` after the piece: `Kia1a3` went
 from a1 to a3, `Qi--a1` appeared, `Qix--a1` appeared and took a piece, `Ria1--` vanished. Agents see ordinary moves. Agents write a commentary
@@ -51,9 +51,14 @@ engine rates the moves as soon as the game ends, if the live review hasn't alrea
 **Usage.** A warning appears when an agent in the game has used 90 % of its 5-hour or weekly limit, or has reached it.
 The readings come from Acrux's tracker and are shared with Acrux.
 
+**Live review** judges every move as it is played, beside the board. It is off until switched on. In a
+game with a person it is a help, since it also shows who stands better.
+
 **Review.** The verdicts follow chess.com's classes and published limits, with positions judged by your own engine. A
 move is brilliant only if it gives up a piece for real (the captures are played through on the board), nothing else
-won as easily, and a second look eight times as long agrees. Small differences from chess.com remain: its exact
+won as easily, and a second look eight times as long agrees. A great move is one that decided the
+result: the best alternative would have turned a win into a draw, a draw into a loss, or been a clear mistake. Taking
+back, taking a loose piece, getting out of check and queening don't count. Small differences from chess.com remain: its exact
 rules aren't public. Click a move tile or the graph to go there.
 
 **Speech.** "Speech" reads comments aloud with [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), on this computer.

@@ -166,6 +166,20 @@ fn reviews_a_finished_game() {
     h.run_steps(3);
     click(&mut h, &["Review"]);
     assert!(h.state().as_ref().unwrap().review.is_none(), "no help during a game");
+    // Unless it is asked for: then every move gets its verdict at once.
+    click(&mut h, &["Live review"]);
+    let started = std::time::Instant::now();
+    while !h.state().as_ref().unwrap().review.as_ref().unwrap().done() {
+        assert!(started.elapsed().as_secs() < 40);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+    }
+    h.run_steps(20);
+    shot(&mut h, "live-person");
+    h.get_by_label("e4, Book");
+    assert!(h.query_by_label("Move by move").is_none() && h.query_by_label("Allow illegal moves").is_none());
+    click(&mut h, &["Live review"]);
+    assert!(h.state().as_ref().unwrap().review.is_none());
     for mv in ["Nf6", "Qxf7"] {
         h.state_mut().as_mut().unwrap().table.play_human(mv).unwrap();
     }

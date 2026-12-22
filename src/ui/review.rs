@@ -54,7 +54,7 @@ impl ChessApp {
     }
 
     pub(super) fn review_button(&mut self, ui: &mut Ui, size: egui::Vec2) {
-        // While a person is still playing, an engine's opinion would be help.
+        // While a person is still playing, an engine's opinion is help, so only the live review gives it.
         let over = self.table.game.outcome().is_some() || self.table.waiting();
         let ready = (over || self.review.is_some()) && !self.table.game.moves().is_empty() && self.reviewer().is_some();
         let why = if self.reviewer().is_none() {
@@ -69,7 +69,7 @@ impl ChessApp {
 
     /// Keeps the live review up with the game, or drops it when it isn't wanted.
     pub(super) fn follow_review(&mut self, ctx: &egui::Context) {
-        let live = self.live && !self.table.has_human();
+        let live = self.live;
         let over = self.table.game.outcome().is_some();
         if !live && !self.reviewing && !over {
             self.review = None;
@@ -96,7 +96,7 @@ impl ChessApp {
 
     /// The live review on the normal screen: the graph under the board and the bar beside it.
     pub(super) fn show_live(&mut self, ui: &mut Ui) {
-        let live = self.live && !self.table.has_human();
+        let live = self.live;
         let Some(review) = self.review.as_mut().filter(|_| live) else { return };
         let last = review.positions.len() - 1;
         Panel::bottom("live-graph").exact_size(104.0).resizable(false).show_separator_line(false).frame(backdrop()).show(ui, |ui| {
