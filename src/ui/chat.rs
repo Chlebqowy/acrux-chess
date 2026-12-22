@@ -4,6 +4,7 @@
 use super::ChessApp;
 use super::look::{self, BLACK, WHITE};
 use super::seats::avatar;
+use crate::game::color_name;
 use crate::player::Seat;
 use crate::prompt;
 use crate::table::EntryKind;
@@ -21,14 +22,15 @@ impl ChessApp {
             Some(side) => format!("Chat with {}", self.table.seat(side).name()),
             None => "What the players say".into(),
         }).font(look::semibold(13.5)));
-        let input = if partner.is_some() { 42.0 } else { 0.0 };
+        let writes = partner.is_some() || self.table.can_tell();
+        let input = if writes { 42.0 } else { 0.0 };
         ScrollArea::vertical()
             .id_salt("chat")
             .max_height((ui.available_height() - input).max(60.0))
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| self.entries(ui));
-        if partner.is_some() {
+        if writes {
             self.composer(ui);
         }
     }
@@ -40,6 +42,11 @@ impl ChessApp {
                     let mv = entry.about.filter(|_| self.table.chat_partner().is_none());
                     let mv = mv.and_then(|n| self.table.game.moves().get(n - 1)).map(|m| m.shown.as_str());
                     self.bubble(ui, entry.from, mv, RichText::new(&entry.text));
+                }
+                EntryKind::Told { host: true, .. } => own(ui, RichText::new(&entry.text)),
+                EntryKind::Told { host: false, .. } => {
+                    let to = format!("to {}", color_name(!entry.from));
+                    self.bubble(ui, entry.from, Some(&to), RichText::new(&entry.text));
                 }
                 EntryKind::Note => {
                     let text = format!("{}: {}", self.table.seat(entry.from).name(), entry.text);
@@ -73,12 +80,7 @@ impl ChessApp {
     fn bubble(&self, ui: &mut Ui, from: Color, about: Option<&str>, text: RichText) {
         let seat = self.table.seat(from);
         if *seat == Seat::Human {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                Frame::new().fill(WHITE).corner_radius(10).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
-                    ui.set_max_width(ui.available_width() * 0.8);
-                    ui.add(Label::new(text.color(BLACK)).wrap());
-                });
-            });
+            own(ui, text);
             return;
         }
         ui.horizontal_top(|ui| {
@@ -105,8 +107,16 @@ impl ChessApp {
     fn composer(&mut self, ui: &mut Ui) {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
             let send = ui.add_sized([58.0, 32.0], Button::new(RichText::new("Send").color(BLACK)).fill(WHITE)).clicked();
-            let field = TextEdit::singleline(&mut self.draft).hint_text("Message").margin(Margin::symmetric(10, 7));
-            let field = ui.add_sized([ui.available_width(), 32.0], field);
+            let hint = match Color::ALL.map(|c| self.table.hears(c)) {
+                _ if self.table.has_human() => "Message",
+                [true, true] => "Say something to both players",
+                _ => "Say something to the player",
+            };
+            let field = TextEdit::singleline(&mut self.draft).hint_text(hint).margin(Margin::symmetric(10, 7));
+            let mut field = ui.add_sized([ui.available_width(), 32.0], field);
+            if !self.table.has_human() {
+                field = field.on_hover_text("They read it before their next move");
+            }
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if (send || entered) && !self.draft.trim().is_empty() {
                 self.table.send_chat(&std::mem::take(&mut self.draft));
@@ -115,4 +125,14 @@ impl ChessApp {
             }
         });
     }
+}
+
+/// What the person wrote.
+fn own(ui: &mut Ui, text: RichText) {
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        Frame::new().fill(WHITE).corner_radius(10).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() * 0.8);
+            ui.add(Label::new(text.color(BLACK)).wrap());
+        });
+    });
 }

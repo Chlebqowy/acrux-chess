@@ -11,7 +11,7 @@ fn table(white: Seat, black: Seat) -> Table {
 /// Pretends that `side` was asked, without starting a real agent.
 fn awaiting(t: &mut Table, side: Color, tries: Option<u32>) {
     let messages = t.unanswered().len();
-    t.pending = Some(Pending { id: 999, side, tries, messages, said: String::new() });
+    t.pending = Some(Pending { id: 999, side, tries, messages, said: Words::default() });
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn arrows_belong_to_a_move() {
     assert_eq!(t.ideas(1)[..2], plans);
     assert_eq!(t.ideas(1)[2..], [reply(E7, E5), reply(C7, C5)]);
     t.game.play("e5").unwrap();
-    t.settle(Color::Black, 0, "Mine too.".into(), vec![own(Color::Black, B8, C6)]);
+    t.settle(Color::Black, 0, Words { said: "Mine too.".into(), told: String::new() }, vec![own(Color::Black, B8, C6)]);
     // The expected replies are gone once there is one.
     assert_eq!(t.ideas(2).iter().map(|i| i.1).collect::<Vec<_>>(), [false, false, true]);
     assert_eq!(t.ideas(2)[2].0, own(Color::Black, B8, C6));
@@ -437,4 +437,75 @@ fn the_built_in_engine_plays_and_reviews_fairy_games() {
     });
     // Whatever it thinks of it, it gives no exclamation marks.
     assert_eq!(review.judged[0].as_ref().map(|j| j.verdict), Some(Verdict::Best));
+}
+
+#[test]
+fn a_person_can_speak_to_both_players() {
+    let mut t = table(agent(), agent());
+    assert!(t.can_tell());
+    t.send_chat("  ");
+    t.send_chat("Play boldly!");
+    // Before the game, and nobody is asked for anything yet.
+    assert!(t.pending.is_none() && t.log().len() == 1);
+    for (side, mv) in [(Color::White, "MOVE: e2e4"), (Color::Black, "MOVE: e7e5")] {
+        let news = t.news(side);
+        assert!(news.contains("to both players:\n> Play boldly!"), "{news}");
+        awaiting(&mut t, side, Some(1));
+        // One that comes while a player is thinking waits for the next time.
+        if side == Color::White {
+            t.send_chat("And quickly!");
+        }
+        t.answer(mv);
+    }
+    let news = t.news(Color::White);
+    assert!(news.contains("quickly") && !news.contains("boldly"));
+    // A new session is told what was said before.
+    let past = t.chat_for(Color::White);
+    assert_eq!((past.len(), past[0].who, past[0].text.as_str()), (1, Who::Host, "Play boldly!"));
+    // A new player hears all of it, a person at the board none.
+    t.set_seat(Color::Black, engine());
+    assert_eq!(t.log().len(), 2);
+    assert!(t.news(Color::White).contains("boldly"));
+    t.set_seat(Color::Black, Seat::Human);
+    assert!(t.log().is_empty() && !t.can_tell());
+    // Two silent engines have no ears.
+    let mut t = table(engine(), engine());
+    t.set_voice(Voice::Off);
+    t.send_chat("Hello?");
+    assert!(!t.can_tell() && t.log().is_empty());
+}
+
+#[test]
+fn a_message_makes_a_prepared_move_new() {
+    let mut t = table(agent(), agent());
+    awaiting(&mut t, Color::White, Some(1));
+    t.answer("MOVE: e2e4");
+    t.workers = [Some(Worker::mute(&t.rt)), Some(Worker::mute(&t.rt))];
+    t.tick();
+    assert!(t.ahead.is_some());
+    t.send_chat("Surprise us");
+    assert!(t.ahead.is_none() && t.pending.is_none());
+    assert_eq!(t.log().len(), 1);
+}
+
+#[test]
+fn players_talk_to_each_other() {
+    let mut t = table(agent(), agent());
+    awaiting(&mut t, Color::White, Some(1));
+    t.answer("SECRET\nTO OPPONENT: Good luck!\nMOVE: e2e4");
+    assert_eq!(t.log().iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["SECRET", "Good luck!"]);
+    let news = t.news(Color::Black);
+    assert!(news.contains("Your opponent says to you:\n> Good luck!") && !news.contains("SECRET"));
+    assert!(t.news(Color::White).is_empty(), "not its own words");
+    awaiting(&mut t, Color::Black, Some(1));
+    t.answer("TO OPPONENT: You too.\nMOVE: e7e5");
+    assert!(t.news(Color::Black).is_empty());
+    let past: Vec<_> = t.chat_for(Color::Black).into_iter().map(|l| (l.who, l.text)).collect();
+    assert_eq!(past, [(Who::Opponent, "Good luck!".into()), (Who::YouToOpponent, "You too.".into())]);
+    // An engine without a voice can't be spoken to.
+    let mut t = table(agent(), engine());
+    t.set_voice(Voice::Off);
+    awaiting(&mut t, Color::White, Some(1));
+    t.answer("TO OPPONENT: Anyone there?\nMOVE: e2e4");
+    assert!(t.log().is_empty());
 }

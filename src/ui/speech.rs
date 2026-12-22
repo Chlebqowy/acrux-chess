@@ -86,12 +86,12 @@ impl ChessApp {
         new.sort_by_key(|e| e.id);
         for entry in new {
             speech.next = entry.id + 1;
-            if entry.kind == EntryKind::Said && *self.table.seat(entry.from) != Seat::Human {
+            if is_spoken(entry.kind) && *self.table.seat(entry.from) != Seat::Human {
                 speaker.say(&with_names(&entry.text, self.table.game.start().kinds()), style(entry.from));
             }
         }
         for entry in self.table.upcoming() {
-            if entry.id >= speech.next_ahead.max(speech.next) && entry.kind == EntryKind::Said {
+            if entry.id >= speech.next_ahead.max(speech.next) && is_spoken(entry.kind) {
                 speech.next_ahead = entry.id + 1;
                 speaker.prepare(&with_names(&entry.text, self.table.game.start().kinds()), style(entry.from));
             }
@@ -126,6 +126,11 @@ impl ChessApp {
             }
         });
     }
+}
+
+/// What the players say, also to each other.
+fn is_spoken(kind: EntryKind) -> bool {
+    matches!(kind, EntryKind::Said | EntryKind::Told { host: false, .. })
 }
 
 /// The voices of one side, each with its share if there are several.

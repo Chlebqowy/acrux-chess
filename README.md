@@ -101,6 +101,11 @@ engine's plans or evaluation, so it can't give them away.
 Pieces by [RhosGFX](https://rhosgfx.itch.io/) (CC0, recoloured); opening names from
 [lichess](https://github.com/lichess-org/chess-openings) (CC0).
 
+**Speaking to the players.** In games without a person, the box under the comments reaches both players, before the game and
+during it. Each reads a message before its next move; a move prepared before you wrote it is made again. The players can
+also speak to each other: those messages are marked "to White" or "to Black", while their comments stay between them
+and you.
+
 **Idea arrows.** In games without a person, each agent (and the engine's voice) can add up to two arrows for its
 ideas: white for White, charcoal for Black, fainter once the opponent has replied. Dashed arrows are
 the replies a player expects from its opponent, in the opponent's colour. Arrows that the piece couldn't follow are

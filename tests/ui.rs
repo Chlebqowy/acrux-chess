@@ -692,3 +692,22 @@ fn the_sidebar_never_shifts() {
         }
     }
 }
+
+#[test]
+fn a_spectator_writes_to_both_players() {
+    let agent = Seat::agent(BackendKind::Local);
+    let mut h = window(agent.clone(), agent);
+    h.state_mut().as_mut().unwrap().table.paused = true;
+    h.run_steps(3);
+    let field = h.get_by_role(egui::accesskit::Role::TextInput);
+    field.focus();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text("Play a wild gambit, both of you!");
+    h.run_steps(2);
+    shot(&mut h, "tell-draft");
+    click(&mut h, &["Send"]);
+    shot(&mut h, "tell");
+    let log = h.state().as_ref().unwrap().table.log();
+    assert_eq!((log.len(), log[0].text.as_str()), (1, "Play a wild gambit, both of you!"));
+    assert!(game(&h).moves().is_empty() && h.state().as_ref().unwrap().table.busy().is_none());
+}

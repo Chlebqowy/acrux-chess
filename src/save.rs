@@ -90,6 +90,9 @@ struct SavedEntry {
     about: Option<usize>,
     arrows: Vec<SavedArrow>,
     answered: bool,
+    /// Whether the person watching said it to the players, and which of them have heard it.
+    #[serde(default)]
+    told: Option<(bool, [bool; 2])>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,6 +123,10 @@ impl From<&Entry> for SavedEntry {
             about: e.about,
             arrows: e.arrows.iter().map(arrow).collect(),
             answered: e.answered,
+            told: match e.kind {
+                EntryKind::Told { host, heard } => Some((host, heard)),
+                _ => None,
+            },
         }
     }
 }
@@ -132,7 +139,11 @@ impl From<SavedEntry> for Entry {
         Self {
             id: e.id,
             from: color(e.white),
-            kind: if e.note { EntryKind::Note } else { EntryKind::Said },
+            kind: match e.told {
+                Some((host, heard)) => EntryKind::Told { host, heard },
+                None if e.note => EntryKind::Note,
+                None => EntryKind::Said,
+            },
             text: e.text,
             about: e.about,
             arrows: e.arrows.into_iter().filter_map(arrow).collect(),
