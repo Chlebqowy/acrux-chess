@@ -22,6 +22,7 @@ pub fn state_dir() -> Option<PathBuf> {
 #[serde(default)]
 pub struct Settings {
     pub knight: Knight,
+    pub snap: bool,
 }
 
 impl Settings {

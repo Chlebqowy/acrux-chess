@@ -62,6 +62,8 @@ impl Knight {
 #[derive(Default)]
 pub struct BoardView {
     pub knight: Knight,
+    /// Arrows drawn by hand end on the nearest legal move of their piece.
+    pub snap: bool,
     /// Where the squares were drawn last.
     pub(super) squares: Option<Rect>,
     pub flipped: bool,
@@ -130,6 +132,15 @@ impl BoardView {
         };
         let square_at = |pos: Pos2| Square::ALL.into_iter().find(|s| rect_of(*s).contains(pos));
 
+        // Where an arrow ends if it is let go here. Back on its own square it is a circle.
+        let snap = self.snap;
+        let end_at = |from: Square, pos: Pos2| {
+            let under = square_at(pos)?;
+            let away = |s: &Square| rect_of(*s).center().distance(pos);
+            let nearest = || game.targets(from).into_iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+            Some(if snap && under != from { nearest().unwrap_or(under) } else { under })
+        };
+
         let mut target = None;
         for square in Square::ALL {
             let mine = active && self.promoting.is_none() && game.board().color_on(square) == Some(game.turn());
@@ -147,7 +158,7 @@ impl BoardView {
             }
             if response.drag_stopped_by(PointerButton::Secondary)
                 && let Some(from) = self.drawing.take()
-                && let Some(to) = response.interact_pointer_pos().and_then(square_at)
+                && let Some(to) = response.interact_pointer_pos().and_then(|pos| end_at(from, pos))
             {
                 self.toggle_mark(from, to);
             }
@@ -194,8 +205,7 @@ impl BoardView {
         if let Some((from, to)) = self.notes.better {
             paint_mark(painter, self.knight, rect_of(from), rect_of(to), super::review::color(Verdict::Best), 0.92);
         }
-        let pointer = ui.ctx().pointer_latest_pos().and_then(square_at);
-        let draft = self.drawing.zip(pointer);
+        let draft = self.drawing.zip(ui.ctx().pointer_latest_pos()).and_then(|(from, pos)| Some((from, end_at(from, pos)?)));
         for (from, to) in self.marks.iter().copied().chain(draft) {
             paint_mark(painter, self.knight, rect_of(from), rect_of(to), MARK, 0.92);
         }

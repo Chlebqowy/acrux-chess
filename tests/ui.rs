@@ -388,3 +388,30 @@ fn knights_arrows_are_a_setting() {
     h.state_mut().as_mut().unwrap().keep_settings(path);
     assert_eq!(knight(&h), Knight::Diagonal);
 }
+
+#[test]
+fn arrows_snap_to_legal_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_settings(path.clone());
+    let draw = |h: &mut Harness<'_, Option<ChessApp>>, from: &str, to: &str| {
+        drag(h, egui::PointerButton::Secondary, from, to);
+        let last = h.state().as_ref().unwrap().board.marks().last().map(|(a, b)| format!("{a}{b}"));
+        click(h, &["a5"]);
+        last.unwrap()
+    };
+    assert_eq!(draw(&mut h, "e2 White pawn", "e6"), "e2e6");
+    click(&mut h, &["Arrows", "Snap to legal moves"]);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(draw(&mut h, "e2 White pawn", "e6"), "e2e4");
+    assert_eq!(draw(&mut h, "g1 White knight", "g4"), "g1f3");
+    // The side that isn't to move, and a piece or square without any move, which stay free.
+    assert_eq!(draw(&mut h, "b8 Black knight", "a5"), "b8a6");
+    assert_eq!(draw(&mut h, "a1 White rook", "a4"), "a1a4");
+    assert_eq!(draw(&mut h, "e4", "e6"), "e4e6");
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_settings(path);
+    assert!(h.state().as_ref().unwrap().board.snap);
+}

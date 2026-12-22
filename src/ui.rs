@@ -126,20 +126,23 @@ impl ChessApp {
 
     /// Uses the settings in this file, and saves changes there.
     pub fn keep_settings(&mut self, path: PathBuf) {
-        self.board.knight = Settings::load(&path).knight;
+        Settings { knight: self.board.knight, snap: self.board.snap } = Settings::load(&path);
         self.settings = Some(path);
     }
 
     fn arrow_menu(&mut self, ui: &mut Ui, size: egui::Vec2) {
         MenuButton::from_button(Button::new("Arrows").min_size(size)).ui(ui, |ui| {
             ui.label("A knight goes");
-            let before = self.board.knight;
+            let before = (self.board.knight, self.board.snap);
             for way in board::Knight::ALL {
                 ui.radio_value(&mut self.board.knight, way, way.name());
             }
-            if self.board.knight != before
+            ui.separator();
+            ui.checkbox(&mut self.board.snap, "Snap to legal moves")
+                .on_hover_text("An arrow you draw from a piece ends on the nearest square it can go to");
+            if (self.board.knight, self.board.snap) != before
                 && let Some(path) = &self.settings
-                && let Err(why) = (Settings { knight: self.board.knight }).save(path)
+                && let Err(why) = (Settings { knight: self.board.knight, snap: self.board.snap }).save(path)
             {
                 self.message = Some(format!("The settings can't be saved: {why}"));
             }

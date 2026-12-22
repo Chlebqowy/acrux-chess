@@ -373,3 +373,19 @@ fn illegal_moves_have_their_own_notation() {
     g.play("Nf3").unwrap();
     assert_eq!(g.moves()[0].shown, "Nf3");
 }
+
+#[test]
+fn tells_where_a_piece_can_go() {
+    let to = |fen: &str, from: Square| {
+        let mut all: Vec<_> = game(fen).targets(from).iter().map(Square::to_string).collect();
+        all.sort();
+        all.join(" ")
+    };
+    let castle = "r3k2r/8/8/8/8/8/8/4K3 w kq - 0 1";
+    assert_eq!(to(castle, Square::E1), "d1 d2 e2 f1 f2");
+    // Black isn't to move; castling ends on the king's square.
+    assert_eq!(to(castle, Square::E8), "c8 d7 d8 e7 f7 f8 g8");
+    assert_eq!(to(castle, Square::E4), "");
+    // White is in check, so Black can't have another move.
+    assert_eq!(to("4k3/8/8/8/8/8/4r3/4K3 w - - 0 1", Square::E8), "");
+}

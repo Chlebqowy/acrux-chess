@@ -215,6 +215,17 @@ impl Game {
         &self.legal
     }
 
+    /// Where the piece on a square can legally go. For the side that isn't to move: if it were. Empty
+    /// if that can't be said, as while the other side is in check.
+    pub fn targets(&self, from: Square) -> Vec<Square> {
+        let to = |legal: &[Legal]| legal.iter().filter(|l| l.mv.from == from).map(Legal::to).collect();
+        if self.board().color_on(from) == Some(!self.turn()) {
+            self.board().null_move().map(|board| to(&legal_moves(&board))).unwrap_or_default()
+        } else {
+            to(&self.legal)
+        }
+    }
+
     pub fn turn(&self) -> Color {
         self.board().side_to_move()
     }
