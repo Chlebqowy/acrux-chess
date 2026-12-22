@@ -263,16 +263,12 @@ fn fairies(kinds: &[Kind]) -> String {
     for kind in kinds {
         let _ = writeln!(
             out,
-            "- {}, written {} (black: {}), worth about {} points. It moves {}. {}",
+            "- {}, written {} (black: {}), worth about {} points. It {}.",
             kind.name,
             kind.letter,
             kind.letter.to_ascii_lowercase(),
             kind.value(),
-            ways(&kind.moves),
-            match &kind.captures {
-                None => "It captures the same way.".to_owned(),
-                Some(captures) => format!("It captures only {}.", ways(captures)),
-            }
+            abilities(kind)
         );
     }
     let letter = kinds[0].letter;
@@ -283,6 +279,15 @@ fn fairies(kinds: &[Kind]) -> String {
         letter.to_ascii_lowercase()
     );
     out
+}
+
+/// To follow "It".
+pub fn abilities(kind: &Kind) -> String {
+    let captures = match &kind.captures {
+        None => "It captures the same way".to_owned(),
+        Some(captures) => format!("It captures only {}", ways(captures)),
+    };
+    format!("moves {}. {captures}", ways(&kind.moves))
 }
 
 fn ways(routes: &[Route]) -> String {

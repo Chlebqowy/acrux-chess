@@ -1,5 +1,6 @@
 //! Why a move was refused. Agents get this back, so it has to name the actual rule.
 
+use super::kind::{Route, seen};
 use super::position::Obstacle;
 use super::{Board, Game, Piece, color_name};
 use cozy_chess::{Color, File, Rank, Square};
@@ -46,7 +47,8 @@ pub fn why_illegal(game: &Game, raw: &str, san: &str) -> String {
                  possible only on the move right after the enemy pawn's two-square advance"
             );
         }
-        return format!("{raw} is illegal: the {} on {from} can't reach {to}", board.name(piece));
+        let who = format!("{raw} is illegal: the {} on {from}", board.name(piece));
+        return format!("{who} {}", why_out_of_reach(board, piece, us, from, to));
     }
     if piece == Piece::Pawn && to.rank() == Rank::Eighth.relative_to(us) {
         if game.legal().iter().any(|l| l.mv.from == from && l.mv.to == to) {
@@ -62,6 +64,32 @@ pub fn why_illegal(game: &Game, raw: &str, san: &str) -> String {
         format!("{raw} is illegal: {}'s king is in check and this move doesn't stop it", color_name(us))
     } else {
         format!("{raw} is illegal: it would leave {}'s king in check", color_name(us))
+    }
+}
+
+/// Goes on from "the rook on a1". Fairy pieces need more of an explanation: nobody knows them by heart.
+fn why_out_of_reach(board: &Board, piece: Piece, us: Color, from: Square, to: Square) -> String {
+    let Some(kind) = board.kind(piece) else { return format!("can't reach {to}") };
+    let step = seen(us, super::step(from, to));
+    let takes = board.on(to).is_some();
+    let ways = |routes: &[Route]| routes.iter().filter(|r| r.end() == step).cloned().collect::<Vec<_>>();
+    let (right, other) = (ways(if takes { kind.captures() } else { &kind.moves }), ways(if takes { &kind.moves } else { kind.captures() }));
+    if let Some(route) = right.first() {
+        let blockers = route.steps[..route.steps.len() - 1].iter().filter_map(|s| {
+            let (x, y) = seen(us, *s);
+            from.try_offset(x, y).filter(|s| *s != from && board.on(*s).is_some())
+        });
+        let list: Vec<_> = blockers.map(|s| s.to_string()).collect();
+        return if list.is_empty() {
+            format!("can't reach {to}: the way there leaves the board")
+        } else {
+            format!("can't reach {to}: there is a piece in the way on {}", list.join(", "))
+        };
+    }
+    match (other.is_empty(), takes) {
+        (false, true) => format!("can move to {to}, but not capture there"),
+        (false, false) => format!("can go to {to} only to capture, and it is empty"),
+        (true, _) => format!("can't reach {to}. It {}", crate::prompt::abilities(kind)),
     }
 }
 

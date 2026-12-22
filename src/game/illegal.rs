@@ -36,7 +36,7 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
     let board = game.board();
     let us = game.turn();
     let raw = text.trim().trim_end_matches(['.', ',', ';', '!', '?', '+', '#']);
-    let (source, to, wish) = squares(board, us, raw)
+    let (source, to, wish) = squares(board, us, raw, game.names_rank(raw))
         .ok_or_else(|| format!("\"{raw}\" doesn't say which piece goes where. Use UCI, for example e2e4"))?;
     let (from, piece, owner, new) = match source {
         Source::Nowhere(piece) => (to, piece, us, true),
@@ -143,7 +143,7 @@ fn origin(board: &Board, us: Color, (piece, owner): (Piece, Color), from: Square
 
 /// Which squares `raw` means. SAN is matched by piece and target alone, since no such move is
 /// legal. `Q@a1` always means a new piece.
-fn squares(board: &Board, us: Color, raw: &str) -> Option<(Source, Square, Option<Piece>)> {
+fn squares(board: &Board, us: Color, raw: &str, names_rank: bool) -> Option<(Source, Square, Option<Piece>)> {
     let home = Rank::First.relative_to(us);
     match raw.to_ascii_uppercase().replace('0', "O").as_str() {
         "O-O" => return Some((Source::Square(board.king(us)?), Square::new(File::G, home), None)),
@@ -162,7 +162,8 @@ fn squares(board: &Board, us: Color, raw: &str) -> Option<(Source, Square, Optio
     };
     let lower = plain.to_ascii_lowercase();
     // `d1f7`, and `Qd1f7`, whose letter says nothing new.
-    for text in [lower.as_str(), lower.get(1..).unwrap_or_default()] {
+    let spellings = [lower.as_str(), lower.get(1..).unwrap_or_default()];
+    for text in spellings.into_iter().skip(usize::from(names_rank)) {
         if let (Some(Ok(from)), Some(Ok(to))) =
             (text.get(..2).map(str::parse::<Square>), text.get(2..4).map(str::parse::<Square>))
         {
@@ -173,10 +174,13 @@ fn squares(board: &Board, us: Color, raw: &str) -> Option<(Source, Square, Optio
         }
     }
     let (piece, rest) = board.named(plain.chars().next()?).map_or((Piece::Pawn, plain.as_str()), |p| (p, &plain[1..]));
+    if piece == Piece::Pawn && rest.starts_with(|c: char| c.is_ascii_uppercase()) {
+        // The letter of a piece that isn't in this game.
+        return None;
+    }
     // What is left is an optional file or rank, the target, and perhaps a promotion.
-    let at = rest.find(|c: char| c.is_ascii_digit() && c != '9' && c != '0').filter(|i| *i > 0)?;
-    let at = if rest.get(at - 1..=at)?.parse::<Square>().is_ok() { at - 1 } else { return None };
-    let to = rest.get(at..at + 2)?.parse().ok()?;
+    let at = (0..rest.len().saturating_sub(1)).rev().find(|n| rest[*n..n + 2].parse::<Square>().is_ok())?;
+    let to = rest[at..at + 2].parse().ok()?;
     let mut candidates = board.squares_of(us, piece);
     for c in rest[..at].chars() {
         if let Ok(file) = File::try_from(c) {

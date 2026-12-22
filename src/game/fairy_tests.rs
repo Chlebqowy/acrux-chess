@@ -254,3 +254,92 @@ fn mirrors_turn_a_route() {
     assert_eq!(route(&[(1, 1), (2, 2), (3, 2), (4, 2), (3, 2)], false).corners(), [(2, 2), (4, 2), (3, 2)]);
     assert_eq!(Route::straight((3, 6)).steps, [(3, 6)]);
 }
+
+/// Both the piece's letter and a file can be A to H.
+#[test]
+fn letters_that_are_files_are_told_apart() {
+    let kinds = [kind('A', "Rook")];
+    let mut g = Game::with_kinds("4k3/8/2A5/8/8/8/8/N1A3K1 w - - 0 1", &kinds).unwrap();
+    // Two of them on one file: the rank says which. A knight on a1 could go there as well.
+    let up = g.legal().iter().find(|l| l.uci == "c1c2").unwrap().san.clone();
+    assert_eq!(up, "A1c2");
+    for l in g.legal() {
+        assert_eq!(g.find(&l.san).as_ref(), Ok(l), "{}", l.san);
+        assert_eq!(g.find(&l.uci).as_ref(), Ok(l), "{}", l.uci);
+    }
+    assert_eq!(g.find("a1c2").unwrap().san, "Nc2");
+    assert_eq!(g.find("A1C2").unwrap().san, "Nc2", "a square in capitals");
+    // The same when the rules don't count.
+    let mut loose = g.clone();
+    loose.play_unchecked("A1d5").unwrap();
+    assert_eq!(loose.moves()[0].shown, "Aic1d5");
+    g.play_unchecked("a1d5").unwrap();
+    assert_eq!(g.moves()[0].shown, "Nia1d5");
+}
+
+#[test]
+fn illegal_fairy_moves_can_be_played() {
+    let bent = drawn(vec![route(&[(0, 1), (1, 1)], false)], Some(vec![route(&[(0, 2)], false)]));
+    let kinds = [kind('A', "Knook"), bent];
+    let fen = "4k3/3p4/8/8/8/P7/2P5/A2DK3 w - - 0 1";
+    for (text, san, shown, fen) in [
+        ("Ab7", "Ab7", "Aia1b7", "4k3/1A1p4/8/8/8/P7/2P5/3DK3 b - - 1 1"),
+        ("a1a8", "Aa8", "Aia1a8", "A3k3/3p4/8/8/8/P7/2P5/3DK3 b - - 1 1"),
+        ("Aa1xd7", "Axd7", "Aixa1d7", "KINGLOST"),
+        ("d1d7", "Dxd7", "Dixd1d7", "4k3/3D4/8/8/8/P7/2P5/A3K3 b - - 0 1"),
+        ("Dxc2", "Dxc2", "Did1c2 ic2--", "4k3/3p4/8/8/8/P7/2D5/A3K3 b - - 0 1"),
+        ("Dh8", "Dh8", "Did1h8", "4k2D/3p4/8/8/8/P7/2P5/A3K3 b - - 1 1"),
+        ("D@h4", "Dh4", "Di--h4", "4k3/3p4/8/8/7D/P7/2P5/A2DK3 b - - 0 1"),
+        ("Af4h4", "Ah4", "Ai--h4", "4k3/3p4/8/8/7A/P7/2P5/A2DK3 b - - 0 1"),
+        ("a3b8d", "a3b8=D", "ia3b8=D", "1D2k3/3p4/8/8/8/8/2P5/A2DK3 b - - 0 1"),
+        ("c2h8=A", "ch8=A", "ic2h8=A", ""),
+        ("e8d8", "Ke8d8", "Kie8d8", "3k4/3p4/8/8/8/P7/2P5/A2DK3 b - - 1 1"),
+    ] {
+        let mut g = Game::with_kinds("4k3/3p4/8/8/8/P7/2P5/A2DK3 w - - 0 1", &kinds).unwrap();
+        assert!(g.play_unchecked(text).unwrap().is_some(), "{text} was legal");
+        let m = g.moves()[0].clone();
+        if text != "c2h8=A" {
+            assert_eq!(m.san, san, "{text}");
+        }
+        assert_eq!(m.shown, shown, "{text}");
+        assert!(!m.legal && g.pgn("", "").contains("{illegal}"));
+        if fen.contains('/') {
+            assert_eq!(g.fen(), fen, "{text}");
+        }
+        // It is saved in this spelling, and taken back cleanly.
+        let mut again = Game::with_kinds("4k3/3p4/8/8/8/P7/2P5/A2DK3 w - - 0 1", &kinds).unwrap();
+        again.play_unchecked(&m.uci).unwrap();
+        assert_eq!(again.fen(), g.fen(), "{}", m.uci);
+        assert!(g.undo());
+        assert_eq!(g.fen(), "4k3/3p4/8/8/8/P7/2P5/A2DK3 w - - 0 1");
+    }
+    // Taking the king, and leaving one's own to a fairy piece, end the game.
+    let start = |fen: &str| Game::with_kinds(fen, &kinds).unwrap();
+    let mut g = start(fen);
+    g.play_unchecked("Axe8").unwrap();
+    assert_eq!(g.outcome(), Some(Outcome::KingLost { winner: Color::White }));
+    let mut g = start("4k3/8/8/8/8/2a5/8/6K1 w - - 0 1");
+    g.play_unchecked("Kb1").unwrap();
+    assert_eq!(g.outcome(), Some(Outcome::KingLost { winner: Color::Black }));
+    // A piece that isn't in this game can't appear, and two that fit need a square.
+    let mut g = start("4k3/8/8/8/8/8/8/A3K2A w - - 0 1");
+    for text in ["C@d4", "Cd4", "Dd4", "Ad6", "A@a9"] {
+        assert!(g.play_unchecked(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn refusals_explain_fairy_moves() {
+    let odd = drawn(vec![route(&[(0, 1), (1, 1)], false)], Some(vec![route(&[(0, 2)], false), route(&[(0, 1), (0, 3)], false)]));
+    let g = Game::with_kinds("4k3/8/4n3/3n4/8/3D4/8/4K3 w - - 0 1", std::slice::from_ref(&odd)).unwrap();
+    let why = |g: &Game, text: &str, part: &str| {
+        let error = g.find(text).unwrap_err();
+        assert!(error.contains(part), "{text}: {error}");
+    };
+    why(&g, "d3d6", "only to capture, and it is empty");
+    why(&g, "d3h7", "can't reach h7. It moves to (1,1) by way of (0,1)");
+    let blocked = Game::with_kinds("4k3/8/8/8/3nn3/3D4/8/4K3 w - - 0 1", std::slice::from_ref(&odd)).unwrap();
+    why(&blocked, "d3e4", "can move to e4, but not capture there");
+    let blocked = Game::with_kinds("4k3/8/8/8/3n4/3D4/8/4K3 w - - 0 1", &[odd]).unwrap();
+    why(&blocked, "d3e4", "a piece in the way on d4");
+}

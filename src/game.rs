@@ -211,16 +211,15 @@ impl Game {
     pub fn find(&self, text: &str) -> Result<Legal, String> {
         let raw = text.trim().trim_end_matches(['.', ',', ';', '!', '?']);
         let lower = raw.to_ascii_lowercase();
-        if let Some(found) = self.legal.iter().find(|l| l.uci == lower) {
-            return Ok(found.clone());
-        }
         let bare = |s: &str| s.replace(['+', '#', 'x', '='], "");
         let san = if lower.starts_with("0-0") || lower.starts_with("o-o") {
             raw.replace(['0', 'o'], "O")
         } else {
             raw.replace('-', "")
         };
-        if let Some(found) = self.legal.iter().find(|l| bare(&l.san) == bare(&san)) {
+        // First as SAN: `A1c3` is the piece A of the first rank, `a1c3` whatever stands on a1.
+        let spelled = self.legal.iter().find(|l| bare(&l.san) == bare(&san));
+        if let Some(found) = spelled.or_else(|| self.legal.iter().find(|l| l.uci == lower && !self.names_rank(raw))) {
             return Ok(found.clone());
         }
         // Over-specified SAN, such as `Ng1f3` where `Nf3` is enough.
@@ -228,6 +227,16 @@ impl Game {
             return Ok(found.clone());
         }
         Err(explain::why_illegal(self, raw, &san))
+    }
+
+    /// Whether `text` begins with a fairy piece's letter and its rank, as in `A1c3` or `A1xc3`, rather than
+    /// with a square in capitals.
+    fn names_rank(&self, text: &str) -> bool {
+        let mut chars = text.chars();
+        let piece = chars.next().and_then(|c| self.board().named(c));
+        matches!(piece, Some(Piece::Fairy(_)))
+            && chars.next().is_some_and(|c| c.is_ascii_digit())
+            && chars.next().is_some_and(|c| c.is_ascii_lowercase())
     }
 
     /// The one legal move that fits a SAN's piece, its square as far as it is given, target and promotion.
