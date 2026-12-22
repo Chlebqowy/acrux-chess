@@ -120,10 +120,6 @@ Each side has its own voice, which can be a blend of up to four, with each one's
 "Always Claude Code's voice" makes the voice belong to that player instead: it keeps it on either side and in every
 game, whoever played in between. Each agent and engine can have its own.
 
-"Only interesting moves", on by default, reads comments on captures, castling, promotions, the last move, and moves the
-review calls great, brilliant or wrong. With the live review on, a comment waits for that verdict. The others are only shown.
-It applies between machines that comment on every move; what players say to each other is always read.
-
 What was read is kept in `~/.local/state/acrux-chess/speech`, up to 1 GB, and used again for the same words in the same voice,
 speed and volume. The files are MP3 if ffmpeg and ffplay are installed, else WAV. To make the sound of a whole saved game
 in advance: `cargo run --release --example render_speech -- game.json settings.json`.
@@ -169,6 +165,6 @@ no review. You see the messages up to that move and none that came later, and he
 Comments that arrive meanwhile are read when you return.
 
 **Next move.** Space or the right arrow key goes to the next move: in a game without a person, in the history, in a review and
-in a saved game.
+in a saved game. With **Shift** it goes there quietly: the comments on that move are shown but not read aloud.
 
 The typeface is [Inter](https://rsms.me/inter/) (OFL, `assets/fonts/INTER_OFL.txt`).

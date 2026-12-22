@@ -1065,6 +1065,12 @@ fn the_history_shows_nothing_that_came_later() {
     h.run_steps(4);
     assert!(ply(&h) == Some(3) && h.query_by_label("f3 White knight").is_some());
     shot(&mut h, "history");
+    // Shift goes on too, only without the voice.
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(4);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Space);
+    h.run_steps(4);
+    assert_eq!(ply(&h), Some(3));
     // From the end it plays from the start, by itself.
     click(&mut h, &["Play"]);
     assert_eq!(ply(&h), Some(0));

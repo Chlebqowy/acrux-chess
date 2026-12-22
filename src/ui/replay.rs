@@ -6,12 +6,11 @@ use super::files::Filed;
 use super::look;
 use super::review::{bar, graph, keys, notes, steps};
 use super::seats::avatar;
-use super::speech::{is_interesting, say_with};
+use super::speech::say_with;
 use super::{ChessApp, backdrop, chat, side_panel, tiles};
 use crate::game::color_name;
 use crate::pgn::{self, By, Record};
 use crate::player::Seat;
-use crate::table::Commentary;
 use cozy_chess::Color;
 use egui::{Align, Button, CentralPanel, Label, Layout, OpenUrl, Panel, RichText, ScrollArea, Ui};
 
@@ -114,7 +113,7 @@ impl ChessApp {
                 self.history = true;
                 if let Some(record) = self.replayed.take() {
                     if read {
-                        self.read_remarks(&record);
+                        self.read_remarks(&record, false);
                     }
                     self.replayed = Some(record);
                 }
@@ -156,14 +155,14 @@ impl ChessApp {
         let Some(mut record) = self.replayed.take() else { return };
         self.follow_ratings(&mut record);
         let before = record.review.ply;
-        keys(ui, &mut record.review);
+        let quiet = keys(ui, &mut record.review);
         self.play_on(ui, &mut record);
         if self.chat_fullscreen && !record.remarks.is_empty() {
             CentralPanel::default().frame(backdrop()).show(ui, |ui| {
                 conversation(ui, &record, &mut self.chat_fullscreen);
             });
             if record.review.ply != before {
-                self.read_remarks(&record);
+                self.read_remarks(&record, quiet);
             }
             self.replayed = Some(record);
             return;
@@ -244,7 +243,7 @@ impl ChessApp {
         });
         let now = record.review.ply;
         if now != before || play {
-            self.read_remarks(&record);
+            self.read_remarks(&record, quiet);
             ui.ctx().request_repaint();
         }
         if open {
@@ -257,20 +256,16 @@ impl ChessApp {
         }
     }
 
-    /// Reads what belongs to the move that is shown, but not what was skipped on the way there.
-    fn read_remarks(&mut self, record: &Record) {
+    /// Reads what belongs to the move that is shown, but not what was skipped on the way there. `quiet` only falls silent.
+    fn read_remarks(&mut self, record: &Record, quiet: bool) {
         self.speech.stop();
+        if quiet {
+            return;
+        }
         let now = record.review.ply;
-        // With a person it is a chat; and where the players choose what to comment on, they have chosen.
-        let choose = self.speech.interesting && !record.seats.contains(&Seat::Human)
-            && !(self.history && self.table.conversation().0 != Commentary::All);
-        let quiet = choose && !is_interesting(&record.game, now, Some(&record.review));
         let voices = self.speech.heard(&[0, 1].map(|n| record.seats[n].player()));
         // What was said before the first move goes with it.
         for remark in record.remarks.iter().filter(|r| now > 0 && (r.ply == now || (now == 1 && r.ply == 0))) {
-            if quiet && matches!(remark.by, By::Player(_)) {
-                continue;
-            }
             if let By::Player(side) | By::ToOpponent(side) = remark.by
                 && record.seats[side as usize] != Seat::Human
             {

@@ -171,7 +171,6 @@ impl ChessApp {
         self.table.set_conversation(settings.commentary, settings.discussion);
         (self.board.knight, self.board.snap) = (settings.knight, settings.snap);
         (self.speech.speed, self.speech.volume) = (settings.speed, settings.volume);
-        self.speech.interesting = settings.interesting;
         (self.speech.voices, self.speech.own) = (settings.voices, settings.own_voices);
         self.settings = Some((path, self.current_settings()));
     }
@@ -193,7 +192,6 @@ impl ChessApp {
             own_voices: self.speech.own.clone(),
             speed: self.speech.speed,
             volume: self.speech.volume,
-            interesting: self.speech.interesting,
         }
     }
 
@@ -351,11 +349,17 @@ impl ChessApp {
         let size = egui::vec2(ui.available_width(), 38.0);
         let button = look::main_button(label);
         // It stays in place while a move is awaited, so that it can be clicked again and again.
-        let clicked = ui.add_enabled_ui(self.table.waiting(), |ui| ui.add_sized(size, button)).inner.on_hover_text("Space or right arrow key").clicked();
+        let clicked = ui.add_enabled_ui(self.table.waiting(), |ui| ui.add_sized(size, button)).inner.on_hover_text("Space or right arrow key. With Shift, its comments aren't read aloud").clicked();
         let key = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::Space));
         if clicked || (key && self.table.waiting()) {
             self.speech.stop();
             self.table.hold = false;
+            let next = self.table.game.moves().len() + 1;
+            if ui.input(|i| i.modifiers.shift) {
+                self.speech.muted.insert(next);
+            } else {
+                self.speech.muted.remove(&next);
+            }
             self.table.advance();
             ui.ctx().request_repaint();
         }
@@ -393,6 +397,7 @@ impl ChessApp {
     fn restart(&mut self, game: Game) {
         self.table.new_game(game);
         self.speech.stop();
+        self.speech.muted.clear();
         self.board.clear();
         self.message = None;
         // Two machines wait for a go, since agents cost usage.

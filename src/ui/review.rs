@@ -206,16 +206,18 @@ impl ChessApp {
     }
 }
 
-pub(super) fn keys(ui: &Ui, review: &mut Review) {
+/// Whether it went on quietly, with Shift.
+pub(super) fn keys(ui: &Ui, review: &mut Review) -> bool {
     if ui.ctx().egui_wants_keyboard_input() {
-        return;
+        return false;
     }
     let last = review.positions.len() - 1;
     ui.input(|i| {
         if i.key_pressed(Key::ArrowLeft) {
             review.ply = review.ply.saturating_sub(1);
         }
-        if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space) {
+        let next = i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space);
+        if next {
             review.ply = (review.ply + 1).min(last);
         }
         if i.key_pressed(Key::Home) {
@@ -224,7 +226,8 @@ pub(super) fn keys(ui: &Ui, review: &mut Review) {
         if i.key_pressed(Key::End) {
             review.ply = last;
         }
-    });
+        next && i.modifiers.shift
+    })
 }
 
 pub(super) fn notes(review: &Review, ply: usize) -> Notes {

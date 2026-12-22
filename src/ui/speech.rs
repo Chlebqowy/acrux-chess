@@ -2,17 +2,16 @@
 
 use super::ChessApp;
 use super::look;
-use crate::game::{Game, Special, color_name};
+use crate::game::color_name;
 use crate::player::Seat;
-use crate::review::{Review, Verdict};
 use crate::save::Settings;
 use crate::speech::{Blend, Kokoro, Speaker, Style, discover, with_names};
-use crate::table::{Commentary, Entry, EntryKind};
+use crate::table::{Entry, EntryKind};
 use cozy_chess::Color;
 use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{Button, Checkbox, PopupCloseBehavior, ScrollArea, Slider, Ui};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub struct Speech {
@@ -25,8 +24,8 @@ pub struct Speech {
     pub own: BTreeMap<String, Blend>,
     pub speed: f32,
     pub volume: f32,
-    /// Leave out what is said about quiet moves.
-    pub interesting: bool,
+    /// The moves someone went to quietly: what is said about them isn't read.
+    pub(super) muted: BTreeSet<usize>,
     /// Entries below this id were read or skipped.
     next: u64,
     /// The same for what is prepared before it is shown.
@@ -44,7 +43,7 @@ impl Default for Speech {
             own: usual.own_voices,
             speed: usual.speed,
             volume: usual.volume,
-            interesting: usual.interesting,
+            muted: BTreeSet::new(),
             next: 0,
             next_ahead: 0,
         }
@@ -134,12 +133,7 @@ impl ChessApp {
         let Some(speaker) = speech.speaker.as_ref() else { return };
         let (speed, volume) = (speech.speed, speech.volume);
         let style = |side: Color| Style { voice: voices[side as usize].clone(), speed, volume };
-        let mut unsure = false;
         for (id, wanted) in new {
-            let Some(wanted) = wanted else {
-                unsure = true;
-                break;
-            };
             speech.next = id + 1;
             if let Some(entry) = self.table.log().iter().find(|e| e.id == id && wanted) {
                 speaker.say(&with_names(&entry.text, self.table.game.start().kinds()), style(entry.from));
@@ -152,25 +146,13 @@ impl ChessApp {
             }
         }
         // Machines wait for the voice, or it would fall behind the board.
-        self.table.hold = unsure || speaker.open() > 0;
+        self.table.hold = speaker.open() > 0;
     }
 
-    /// Whether to read an entry; `None` while the live review hasn't judged its move.
-    fn wants_reading(&self, entry: &Entry) -> Option<bool> {
-        if !is_spoken(entry.kind) || *self.table.seat(entry.from) == Seat::Human {
-            return Some(false);
-        }
-        // In a chat there are no quiet moves, and in the other modes the players choose.
-        let choose = self.speech.interesting && !self.table.has_human() && self.table.conversation().0 == Commentary::All;
-        let Some(ply) = entry.about.filter(|_| choose && entry.kind == EntryKind::Said) else { return Some(true) };
-        let game = &self.table.game;
-        let review = self.review.as_ref().filter(|_| self.live);
-        if is_interesting(game, ply, review) {
-            return Some(true);
-        }
-        let coming = self.live && self.reviewer().is_some() && ply <= game.moves().len()
-            && review.is_none_or(|r| r.trouble.is_none() && r.judged.get(ply - 1).is_none_or(Option::is_none) && !(r.is_of(game) && r.done()));
-        (!coming).then_some(false)
+    /// Whether to read an entry.
+    fn wants_reading(&self, entry: &Entry) -> bool {
+        let muted = entry.about.is_some_and(|ply| self.speech.muted.contains(&ply));
+        is_spoken(entry.kind) && *self.table.seat(entry.from) != Seat::Human && !muted
     }
 
     /// Everything the players said in this game, and how it is read.
@@ -217,10 +199,6 @@ impl ChessApp {
                 }
             }
             ui.separator();
-            ui.checkbox(&mut self.speech.interesting, "Only interesting moves").on_hover_text(
-                "Reads comments on captures, castling, promotions, the last move, and moves the review calls great, brilliant or \
-                 wrong. What the players say to each other is always read",
-            );
             ui.add(Slider::new(&mut self.speech.speed, 0.7..=1.6).text("Speed"));
             ui.add(Slider::new(&mut self.speech.volume, 0.0..=1.0).text("Volume"));
             if ui.add_enabled(self.speech.open() > 0, Button::new("Skip")).clicked() {
@@ -250,15 +228,6 @@ impl ChessApp {
             }
         }
     }
-}
-
-/// Whether something happened in a move, or the review has more to say than that it was fine.
-pub(super) fn is_interesting(game: &Game, ply: usize, review: Option<&Review>) -> bool {
-    let Some(mv) = ply.checked_sub(1).and_then(|n| game.moves().get(n)) else { return true };
-    let ends = ply == game.moves().len() && game.outcome().is_some();
-    let verdict = review.and_then(|r| r.judged.get(ply - 1)?.as_ref()).map(|j| j.verdict);
-    let fine = [Verdict::Best, Verdict::Excellent, Verdict::Good, Verdict::Book, Verdict::Forced];
-    mv.captured.is_some() || !mv.legal || mv.special != Special::None || ends || verdict.is_some_and(|v| !fine.contains(&v))
 }
 
 /// What the players say, also to each other.
@@ -343,6 +312,7 @@ fn title_of(voice: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::Game;
 
     #[test]
     fn players_keep_their_voices() {
@@ -362,17 +332,17 @@ mod tests {
     }
 
     #[test]
-    fn quiet_moves_are_told_from_others() {
-        let mut game = Game::default();
-        for mv in ["e2e4", "d7d5", "e4d5", "g8f6", "g1f3", "f6d5", "f1e2", "e7e6", "e1g1"] {
-            game.play(mv).unwrap();
-        }
-        let interesting: Vec<_> = (1..=9).filter(|n| is_interesting(&game, *n, None)).collect();
-        assert_eq!(interesting, [3, 6, 9], "captures and castling");
-        let text = "1. e4 {Rating: Book.} e5 {Rating: Best.} 2. Ke2 {Rating: Mistake.} Nf6 {Rating: Great.} *";
-        let record = crate::pgn::read(text).unwrap();
-        let interesting: Vec<_> = (1..=4).filter(|n| is_interesting(&record.game, *n, Some(&record.review))).collect();
-        assert_eq!(interesting, [3, 4]);
+    fn a_quiet_move_is_not_read() {
+        let agent = || Seat::agent(acrux::orbit::backend::BackendKind::Claude);
+        let mut app = ChessApp::with_players(&egui::Context::default(), agent(), agent(), Vec::new(), Vec::new()).unwrap();
+        app.speech.muted.insert(2);
+        let entry = |kind, about| Entry { id: 0, from: Color::White, kind, text: "Hm.".into(), about, arrows: Vec::new(), answered: true };
+        let told = EntryKind::Told { host: false, heard: [true; 2] };
+        let read = [(EntryKind::Said, Some(1)), (EntryKind::Said, Some(2)), (told, Some(2)), (told, None), (EntryKind::Note, Some(1))]
+            .map(|(kind, about)| app.wants_reading(&entry(kind, about)));
+        assert_eq!(read, [true, false, false, true, false]);
+        app.restart(Game::default());
+        assert!(app.speech.muted.is_empty());
     }
 
     #[test]
