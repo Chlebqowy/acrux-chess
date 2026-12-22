@@ -786,3 +786,31 @@ fn great_and_brilliant_moves_are_celebrated() {
         assert!(!h.state().celebrating(), "only once");
     }
 }
+
+#[test]
+fn an_agent_keeps_its_voice() {
+    use acrux_chess::save::Settings;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let (local, codex) = (Seat::agent(BackendKind::Local), Seat::agent(BackendKind::Codex));
+    let mut h = window(local.clone(), codex.clone());
+    h.state_mut().as_mut().unwrap().table.paused = true;
+    h.state_mut().as_mut().unwrap().keep_settings(path.clone());
+    let name = local.player().unwrap();
+    click(&mut h, &["Speech", &format!("Always {name}'s voice")]);
+    shot(&mut h, "voice-kept");
+    h.run_steps(3);
+    let wanted = Settings::default().voices;
+    assert_eq!(Settings::load(&path).own_voices, [(name.clone(), wanted[0].clone())].into());
+    // Another player comes, and then it plays Black, after a restart.
+    let mut h = window(codex.clone(), codex.clone());
+    let app = h.state_mut().as_mut().unwrap();
+    app.table.paused = true;
+    app.keep_settings(path.clone());
+    app.table.set_seat(cozy_chess::Color::Black, local);
+    let players = [codex.player(), Some(name.clone())];
+    assert_eq!(app.speech.heard(&players), [wanted[1].clone(), wanted[0].clone()]);
+    click(&mut h, &["Speech", &format!("Always {name}'s voice")]);
+    h.run_steps(3);
+    assert!(Settings::load(&path).own_voices.is_empty());
+}

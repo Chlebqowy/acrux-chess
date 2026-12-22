@@ -37,6 +37,18 @@ impl Seat {
         }
     }
 
+    /// Who it is whatever its model, strength or version: "Claude Code", "Stockfish". Nobody for a person.
+    pub fn player(&self) -> Option<String> {
+        match self {
+            Self::Human => None,
+            Self::Agent { kind, .. } => Some(kind.label().into()),
+            Self::Engine { name, .. } => {
+                let words: Vec<_> = name.split_whitespace().take_while(|w| !w.contains(|c: char| c.is_ascii_digit())).collect();
+                Some(if words.is_empty() { name.clone() } else { words.join(" ") })
+            }
+        }
+    }
+
     /// How an agent is told about its opponent.
     pub fn described(&self) -> String {
         match self {

@@ -138,7 +138,7 @@ impl ChessApp {
         let settings = Settings::load(&path);
         (self.board.knight, self.board.snap) = (settings.knight, settings.snap);
         (self.speech.speed, self.speech.volume) = (settings.speed, settings.volume);
-        self.speech.voices = settings.voices;
+        (self.speech.voices, self.speech.own) = (settings.voices, settings.own_voices);
         self.settings = Some((path, self.current_settings()));
     }
 
@@ -147,6 +147,7 @@ impl ChessApp {
             knight: self.board.knight,
             snap: self.board.snap,
             voices: self.speech.voices.clone(),
+            own_voices: self.speech.own.clone(),
             speed: self.speech.speed,
             volume: self.speech.volume,
         }

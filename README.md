@@ -94,6 +94,8 @@ rules aren't public. Click a move tile or the graph to go there.
 It looks in `~/voice`, `~/.local/share/kokoro` or `$ACRUX_CHESS_KOKORO` for `kokoro-v1.0.onnx`, `voices-v1.0.bin` and
 a Python environment (`tts-venv`, `.venv` or `venv`) with `kokoro-onnx`. Machines wait until a comment has been read.
 Each side has its own voice, which can be a blend of up to four, with a slider for each one's share.
+"Always Claude Code's voice" makes the voice belong to that player instead: it keeps it on either side and in every
+game, whoever played in between. Each agent and engine can have its own.
 
 **Stockfish in the chat.** An engine is voiced by a model, also against a person. Then the model isn't told the
 engine's plans or evaluation, so it can't give them away.

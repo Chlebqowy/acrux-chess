@@ -1,6 +1,7 @@
 //! The unfinished game on disk, so that closing the window doesn't lose it, and the settings.
 
 use crate::speech::Blend;
+use std::collections::BTreeMap;
 use crate::game::{Game, Kind};
 use crate::player::Seat;
 use crate::table::{Arrow, Entry, EntryKind, Table, Voice};
@@ -26,6 +27,8 @@ pub struct Settings {
     pub snap: bool,
     /// White's voice and Black's.
     pub voices: [Blend; 2],
+    /// The voices that players keep on either side, by [`Seat::player`].
+    pub own_voices: BTreeMap<String, Blend>,
     pub speed: f32,
     pub volume: f32,
 }
@@ -33,7 +36,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let voices = ["am_fenrir", "bm_george"].map(Blend::of);
-        Self { knight: Knight::default(), snap: false, voices, speed: 1.1, volume: 1.0 }
+        Self { knight: Knight::default(), snap: false, voices, own_voices: BTreeMap::new(), speed: 1.1, volume: 1.0 }
     }
 }
 
@@ -42,6 +45,7 @@ impl Settings {
     pub fn load(path: &Path) -> Self {
         let read = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Self>(&text).ok());
         let mut settings = read.unwrap_or_default();
+        settings.own_voices.retain(|_, blend| !blend.0.is_empty());
         for (blend, usual) in settings.voices.iter_mut().zip(Self::default().voices) {
             if blend.0.is_empty() {
                 *blend = usual;
