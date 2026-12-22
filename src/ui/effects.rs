@@ -18,6 +18,7 @@ pub(super) fn length(verdict: Verdict) -> f32 {
         Verdict::Best | Verdict::Inaccuracy => 0.3,
         Verdict::Mistake => 0.65,
         Verdict::Blunder => 1.05,
+        Verdict::Illegal => 0.6,
         _ => 0.18,
     }
 }
@@ -169,10 +170,34 @@ pub(super) fn below(painter: &Painter, board: Rect, square: Rect, round: f32, ve
     }
 }
 
+/// Draw the prohibition sign in two strokes, then let it lift off the square.
+pub(super) fn illegal(painter: &Painter, square: Rect, t: f32) {
+    let cell = square.width();
+    let fade = part(t, 0.34, length(Verdict::Illegal) - 0.34);
+    let sweep = easing::cubic_out(part(t, 0.0, 0.21));
+    let slash = easing::cubic_out(part(t, 0.12, 0.14));
+    let radius = cell * (0.36 + 0.035 * bump(part(t, 0.18, 0.15)) + 0.08 * fade);
+    let center = square.center();
+    let start = -0.75 * PI;
+    let edge = |angle| center + Vec2::angled(angle) * radius;
+    let tint = color(Verdict::Illegal);
+    painter.circle_filled(center, radius * sweep, tint.gamma_multiply(0.35 * (1.0 - fade)));
+    for (width, ink) in [(0.105, tint), (0.044, WHITE)] {
+        let stroke = Stroke::new(cell * width, ink.gamma_multiply(1.0 - fade));
+        let arc = (0..=40).map(|i| edge(start + TAU * sweep * i as f32 / 40.0)).collect();
+        painter.add(Shape::line(arc, stroke));
+        if slash > 0.0 {
+            let from = edge(start);
+            painter.line_segment([from, from.lerp(edge(start + PI), slash)], stroke);
+        }
+    }
+}
+
 /// Above the piece.
 pub(super) fn above(painter: &Painter, square: Rect, verdict: Verdict, t: f32) {
     let (center, cell, tint) = (square.center(), square.width(), color(verdict));
     match verdict {
+        Verdict::Illegal => illegal(painter, square, t),
         Verdict::Great => {
             // A few spark tips catch the light as the burst fades.
             for n in [1, 5, 9] {
@@ -401,7 +426,7 @@ mod tests {
 
     #[test]
     fn everything_ends_at_rest() {
-        for verdict in [Verdict::Brilliant, Verdict::Great, Verdict::Best, Verdict::Inaccuracy, Verdict::Mistake, Verdict::Blunder] {
+        for verdict in [Verdict::Brilliant, Verdict::Great, Verdict::Best, Verdict::Inaccuracy, Verdict::Mistake, Verdict::Blunder, Verdict::Illegal] {
             let end = length(verdict);
             assert_eq!(shift(verdict, end), 0.0);
             let ((size, opacity), piece) = (badge(verdict, end), piece(verdict, end));

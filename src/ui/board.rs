@@ -70,6 +70,8 @@ pub struct BoardView {
     pub(super) squares: Option<Rect>,
     pub flipped: bool,
     picked: Option<Square>,
+    /// A rejected destination and when it was attempted.
+    rejected: Option<(Square, f64)>,
     dragging: bool,
     /// The move just made by dragging.
     dropped: Option<(Square, Square)>,
@@ -104,6 +106,7 @@ impl BoardView {
     /// Forgets a half-made move.
     pub fn clear(&mut self) {
         self.picked = None;
+        self.rejected = None;
         self.dragging = false;
         self.promoting = None;
     }
@@ -119,8 +122,10 @@ impl BoardView {
     }
 
     /// The badge and how many seconds it has been there. It is stuck on once the piece has arrived.
-    fn badge(&mut self, ui: &Ui, ply: usize) -> Option<(Square, Verdict, f32)> {
-        let Some((square, verdict)) = self.notes.badge.filter(|_| !self.motion.moving()) else {
+    fn badge(&mut self, ui: &Ui, game: &Game) -> Option<(Square, Verdict, f32)> {
+        let ply = game.moves().len();
+        let illegal = game.moves().last().filter(|m| !m.legal).map(|m| (m.to, Verdict::Illegal));
+        let Some((square, verdict)) = illegal.or(self.notes.badge).filter(|_| !self.motion.moving()) else {
             (self.stuck, self.celebrating) = (None, false);
             return None;
         };
@@ -159,6 +164,7 @@ impl BoardView {
         if self.marked != fen {
             self.marks.clear();
             self.marked = fen;
+            self.rejected = None;
             self.status_started = None;
         }
         let dropped = self.dropped.take();
@@ -207,6 +213,7 @@ impl BoardView {
             }
             if response.clicked() || response.drag_started_by(PointerButton::Primary) {
                 self.marks.clear();
+                self.rejected = None;
             }
             if response.drag_started_by(PointerButton::Primary) && mine {
                 self.picked = Some(square);
@@ -238,11 +245,13 @@ impl BoardView {
                     chosen = Some(first.uci.clone());
                     self.dropped = by_drag.then_some((from, to));
                 }
+            } else {
+                self.rejected = Some((to, ui.input(|i| i.time)));
             }
             self.picked = None;
         }
 
-        let badge = self.badge(ui, game.moves().len());
+        let badge = self.badge(ui, game);
         let painter = ui.painter();
         self.paint(painter, game, cell, &rect_of);
         self.motion.paint(painter, game.board(), &rect_of);
@@ -311,6 +320,15 @@ impl BoardView {
         let marks: Vec<_> = self.marks.iter().copied().chain(draft).collect();
         for (n, (from, to)) in marks.iter().enumerate() {
             paint_mark(painter, &way(&marks[..n], *from, *to), cell, MARK, 0.92, false);
+        }
+        if let Some((square, since)) = self.rejected {
+            let t = (ui.input(|i| i.time) - since) as f32;
+            if t < effects::length(Verdict::Illegal) {
+                ui.ctx().request_repaint();
+                effects::illegal(painter, rect_of(square), t);
+            } else {
+                self.rejected = None;
+            }
         }
         if let Some((square, verdict, t)) = badge {
             if self.celebrating {
@@ -381,7 +399,7 @@ impl BoardView {
                 painter.text(rect.right_bottom() - vec2(5.0, 3.0), Align2::RIGHT_BOTTOM, square.file(), font, ink);
             }
             // The animated piece is painted once above its effect.
-            let animated = self.celebrating && self.notes.badge.is_some_and(|(at, _)| at == square);
+            let animated = self.celebrating && self.stuck.is_some_and(|(_, at, _, _)| at == square);
             let hidden = animated || self.dragging && self.picked == Some(square) || self.motion.hides(square);
             if let (Some(piece), Some(color), false) =
                 (game.board().piece_on(square), game.board().color_on(square), hidden)

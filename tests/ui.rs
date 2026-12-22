@@ -107,6 +107,25 @@ fn drag(h: &mut Harness<'_, Option<ChessApp>>, button: egui::PointerButton, from
 }
 
 #[test]
+fn illegal_attempts_fade_without_moving_the_piece() {
+    let mut h = window_at(Seat::Human, Seat::Human, 0.05);
+    for by_drag in [false, true] {
+        if by_drag {
+            drag(&mut h, egui::PointerButton::Primary, "e2 White pawn", "e5");
+        } else {
+            click(&mut h, &["e2 White pawn", "e5"]);
+        }
+        h.run_steps(3);
+        let during = h.output().shapes.len();
+        shot(&mut h, "illegal-attempt");
+        h.run_steps(12);
+        assert!(h.output().shapes.len() < during);
+        assert!(game(&h).moves().is_empty());
+        h.get_by_label("e2 White pawn");
+    }
+}
+
+#[test]
 fn right_button_draws_and_never_moves() {
     use egui::PointerButton::{Primary, Secondary};
     let marks = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().board.marks().len();
@@ -834,7 +853,7 @@ fn move_effects_run_after_the_slide() {
     for (verdict, seconds) in [
         (Verdict::Great, 0.85), (Verdict::Brilliant, 1.9), (Verdict::Best, 0.3), (Verdict::Inaccuracy, 0.3),
         (Verdict::Good, 0.18), (Verdict::Excellent, 0.18),
-        (Verdict::Mistake, 0.65), (Verdict::Blunder, 1.05),
+        (Verdict::Mistake, 0.65), (Verdict::Blunder, 1.05), (Verdict::Illegal, 0.6),
     ] {
         let mut game = Game::from_fen("r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6").unwrap();
         let mut fonts = false;
@@ -844,10 +863,15 @@ fn move_effects_run_after_the_slide() {
                     // They are there from the next frame on.
                     return acrux_chess::ui::look::install(ui.ctx());
                 }
-                view.notes.badge = (!game.moves().is_empty()).then_some((cozy_chess::Square::F7, verdict));
+                view.notes.badge = (!game.moves().is_empty() && verdict != Verdict::Illegal).then_some((cozy_chess::Square::F7, verdict));
                 view.show(ui, &game, false);
                 if game.moves().is_empty() {
-                    game.play("g5f7").unwrap();
+                    if verdict == Verdict::Illegal {
+                        // An unchecked game shows the warning even without a review.
+                        assert!(game.play_unchecked("g5g7").unwrap().is_some());
+                    } else {
+                        game.play("g5f7").unwrap();
+                    }
                 }
             },
             BoardView::default(),
