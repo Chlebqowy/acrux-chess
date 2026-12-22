@@ -77,6 +77,16 @@ game starts new turns. Each tab keeps its players, moves, chat, board settings a
 including fresh and finished games, reopen in order with the last active tab selected. Confirming **Close tab**
 removes that tab's save. Save a PGN first if you want to keep a copy.
 
+**File menu.** **File**, left of **+ New tab**, loads and saves:
+
+* **Load position…** starts a game from a FEN file, and **Start from set-up** from one of your own set-ups. Either uses
+  the current tab if nothing has happened in it yet, and a new tab otherwise.
+* **Load fairy pieces…** adds the pieces and set-ups in a file to yours. A piece whose letter is taken gets another.
+* **Save position…** writes the position you see, also in a review, a saved game or the set-up screen. Fairy pieces in it
+  are described on a second line, so the file works on another computer.
+* **Save fairy pieces…** writes all your pieces and set-ups. Pictures of your own aren't included.
+* **Open game…** and **Save game…** are the same as in the "Game" menu.
+
 The tab list and individual game and settings files live under `~/.local/state/acrux-chess/` by default.
 The first tab uses the existing `game.json` and `settings.json`. All games share the custom piece library.
 

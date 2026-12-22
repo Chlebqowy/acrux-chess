@@ -7,7 +7,7 @@ use super::look::{self, WHITE};
 use super::{ChessApp, backdrop, side_panel};
 use crate::game::kind::{MODELS, Mirror, Route, Rule, Step, model};
 use crate::game::{Kind, Piece, color_name};
-use crate::library::Library;
+use crate::library::{Added, Library};
 use cozy_chess::Color;
 use egui::containers::menu::MenuButton;
 use egui::{
@@ -107,6 +107,16 @@ impl Workshop {
             self.tab = Tab::Pieces;
             self.open = true;
         }
+    }
+
+    /// Opens on what a file brought: its first new piece, or the set-ups if those are all there is.
+    pub(super) fn show_added(&mut self, added: Added) {
+        if let Some(n) = added.piece {
+            self.pick(n);
+        }
+        self.tab = if added.piece.is_none() && added.setups > 0 { Tab::Setups } else { Tab::Pieces };
+        self.trouble = None;
+        self.open = true;
     }
 
     fn pick(&mut self, piece: usize) {

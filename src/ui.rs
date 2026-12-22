@@ -17,6 +17,7 @@ pub mod board;
 mod chat;
 mod effects;
 mod end;
+mod files;
 mod install;
 pub mod look;
 mod motion;
@@ -50,7 +51,9 @@ pub struct ChessApp {
     fen: String,
     message: Option<String>,
     pub review: Option<Review>,
-    files: replay::Files,
+    files: files::Files,
+    /// Chosen in the "File" menu to start from; [`Games`] finds the tab for it.
+    start: Option<Game>,
     replayed: Option<crate::pgn::Record>,
     /// The review fills the window; otherwise it only accompanies the game.
     reviewing: bool,
@@ -129,7 +132,8 @@ impl ChessApp {
             fen: String::new(),
             message: None,
             review: None,
-            files: replay::Files::default(),
+            files: files::Files::default(),
+            start: None,
             replayed: None,
             reviewing: false,
             live: false,

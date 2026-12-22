@@ -1,7 +1,8 @@
-//! Saving games to files, and going through a game from a file move by move, with what was said and how the
+//! Games as files, and going through a game from a file move by move, with what was said and how the
 //! moves were rated. The game on the board stays as it is.
 
 use super::board::Notes;
+use super::files::Filed;
 use super::look;
 use super::review::{bar, graph, keys, notes, steps};
 use super::seats::avatar;
@@ -11,42 +12,8 @@ use crate::game::color_name;
 use crate::pgn::{self, By, Record};
 use cozy_chess::Color;
 use egui::{Align, Button, CentralPanel, Label, Layout, OpenUrl, Panel, RichText, ScrollArea, Ui};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 
-/// Far more than a game with comments takes; collections of games can be huge.
-const BIGGEST: u64 = 8 << 20;
 const CHESS_COM: &str = "https://www.chess.com/analysis";
-
-pub(super) enum Filed {
-    Opened(Box<Record>),
-    Failed(String),
-}
-
-pub(super) struct Files(mpsc::Sender<Filed>, mpsc::Receiver<Filed>);
-
-impl Default for Files {
-    fn default() -> Self {
-        let (tx, rx) = mpsc::channel();
-        Self(tx, rx)
-    }
-}
-
-fn open(path: &Path) -> Result<Record, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > BIGGEST {
-        return Err("It is too big for a game".into());
-    }
-    // Old files aren't always UTF-8.
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    pgn::read(&String::from_utf8_lossy(&bytes))
-}
-
-/// With the usual ending, unless that would overwrite a file nobody was asked about.
-fn with_ending(path: PathBuf) -> PathBuf {
-    let full = path.with_extension("pgn");
-    if path.extension().is_none() && !full.exists() { full } else { path }
-}
 
 impl ChessApp {
     /// The game as a file has it, with comments and as many ratings as there are.
@@ -54,7 +21,7 @@ impl ChessApp {
         pgn::write(&self.table, self.review.as_ref())
     }
 
-    pub(super) fn file_menu(&mut self, ui: &mut Ui) {
+    pub(super) fn save_game_button(&mut self, ui: &mut Ui) {
         let moved = !self.table.game.moves().is_empty();
         let count = self.table.game.moves().len();
         let rated = self.review.as_ref().filter(|r| r.is_of(&self.table.game)).map_or(0, |r| r.judged.iter().flatten().count());
@@ -65,33 +32,27 @@ impl ChessApp {
         };
         let save = ui.add_enabled(moved, Button::new("Save game…"));
         if save.on_hover_text(format!("As a PGN file with everything the players said. {ratings}")).clicked() {
-            let (text, tx, ctx) = (self.file(), self.files.0.clone(), ui.ctx().clone());
             let plain = |name: &String| name.chars().filter(|c| c.is_alphanumeric() || " -.".contains(*c)).collect::<String>();
             let [white, black] = self.table.names().map(|n| plain(&n));
-            std::thread::spawn(move || {
-                let dialog = rfd::FileDialog::new().set_title("Save the game").add_filter("Chess games", &["pgn"]);
-                let Some(path) = dialog.set_file_name(format!("{white} vs {black}.pgn")).save_file() else { return };
-                if let Err(e) = crate::save::replace(&with_ending(path), &text) {
-                    let _ = tx.send(Filed::Failed(format!("The game can't be saved: {e}")));
-                    ctx.request_repaint();
-                }
-            });
+            let dialog = rfd::FileDialog::new().set_title("Save the game").add_filter("Chess games", &["pgn"]);
+            self.files.save(ui.ctx(), dialog.set_file_name(format!("{white} vs {black}.pgn")), "The game", "pgn", self.file());
             ui.close();
         }
+    }
+
+    pub(super) fn open_game_button(&mut self, ui: &mut Ui) {
         if ui.button("Open game…").on_hover_text("Go through a game from a PGN file, move by move").clicked() {
-            let (tx, ctx) = (self.files.0.clone(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                let dialog = rfd::FileDialog::new().set_title("Open a game").add_filter("Chess games", &["pgn"]);
-                let Some(path) = dialog.pick_file() else { return };
-                let _ = tx.send(match open(&path) {
-                    Ok(record) => Filed::Opened(Box::new(record)),
-                    Err(why) => Filed::Failed(format!("The game can't be opened: {why}")),
-                });
-                ctx.request_repaint();
-            });
+            let dialog = rfd::FileDialog::new().set_title("Open a game").add_filter("Chess games", &["pgn"]);
+            self.files.open(ui.ctx(), dialog, "The game", |text| pgn::read(text).map(|record| Filed::Opened(Box::new(record))));
             ui.close();
         }
+    }
+
+    pub(super) fn file_menu(&mut self, ui: &mut Ui) {
+        self.save_game_button(ui);
+        self.open_game_button(ui);
         ui.separator();
+        let moved = !self.table.game.moves().is_empty();
         let button = ui.add_enabled(moved, Button::new("Analyse on chess.com"));
         if button.on_hover_text("Copies the moves and opens chess.com's analysis board. Load the PGN there by pasting").clicked() {
             self.analyse_elsewhere(ui);
@@ -115,15 +76,6 @@ impl ChessApp {
             ),
         };
         self.message = Some(format!("{from}. Paste it under \"Load PGN\" on chess.com."));
-    }
-
-    pub(super) fn follow_files(&mut self) {
-        while let Ok(filed) = self.files.1.try_recv() {
-            match filed {
-                Filed::Opened(record) => self.replay(*record),
-                Filed::Failed(why) => self.message = Some(why),
-            }
-        }
     }
 
     /// Shows a game from its start.

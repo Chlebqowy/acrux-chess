@@ -3,7 +3,7 @@
 use super::super::ChessApp;
 use super::super::art::paint_piece;
 use super::super::look;
-use super::{Workshop, checkered, heading, piece_button};
+use super::{Tab, Workshop, checkered, heading, piece_button};
 use crate::game::position::Rights;
 use crate::game::{Board, Game, Kinds, Piece, color_name, Skill};
 use crate::library::Setup;
@@ -76,6 +76,11 @@ impl Workshop {
                 paint_piece(ui.painter(), rect, piece, color, &self.library.pieces);
             }
         }
+    }
+
+    /// The position that is being set up, while it is what one sees.
+    pub(in super::super) fn drafted(&self) -> Option<Result<Game, String>> {
+        (self.open && self.tab == Tab::Setups).then(|| self.library.start(&self.setup.fen()))
     }
 
     fn name_of(&self, piece: Piece) -> String {

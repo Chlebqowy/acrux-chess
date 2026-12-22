@@ -1,5 +1,6 @@
 //! Each open game owns its board, players and conversation. Only the selected table takes turns.
 use super::{ChessApp, Seat, state_dir};
+use crate::game::Game;
 use cozy_chess::Color;
 use egui::{Context, Key, Modifiers, Panel, ScrollArea, Ui};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ impl Default for Index {
 
 enum Command {
     New,
+    /// In this tab if nothing was played there, else in a new one.
+    Start(Box<Game>),
     Select(usize),
     Close,
 }
@@ -92,17 +95,26 @@ impl Games {
         tab.keep_pieces(dir.join("fairy.json"));
     }
 
+    /// Puts a fresh game behind the current one.
+    fn insert(&mut self, ctx: &Context) -> io::Result<usize> {
+        let at = self.index.active + 1;
+        let tab = self.blank(ctx)?;
+        self.tabs.insert(at, tab);
+        self.index.ids.insert(at, self.index.next);
+        self.index.next += 1;
+        self.restore(at);
+        Ok(at)
+    }
+
     fn run(&mut self, ctx: &Context, command: Command) -> io::Result<()> {
         let current = self.index.active;
         self.tabs[current].speech.stop();
         let next = match command {
-            Command::New => {
-                let tab = self.blank(ctx)?;
-                self.tabs.insert(current + 1, tab);
-                self.index.ids.insert(current + 1, self.index.next);
-                self.index.next += 1;
-                self.restore(current + 1);
-                current + 1
+            Command::New => self.insert(ctx)?,
+            Command::Start(game) => {
+                let at = if self.tabs[current].is_fresh() { current } else { self.insert(ctx)? };
+                self.tabs[at].start_from(*game);
+                at
             }
             Command::Select(i) => i,
             Command::Close if self.tabs.len() > 1 => {
@@ -153,6 +165,7 @@ impl Games {
         if !self.tabs[active].chat_fullscreen {
             Panel::top("game-tabs").resizable(false).show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.menu_button("File", |ui| self.tabs[active].file_items(ui));
                     if ui.button("+ New tab").clicked() {
                         command = Some(Command::New);
                     }
@@ -186,6 +199,16 @@ impl Games {
                     });
                     self.scroll = false;
                 });
+                // The game shows its messages itself, unless something is in front of it.
+                let tab = &mut self.tabs[active];
+                if tab.is_covered() && let Some(message) = tab.message.clone() {
+                    ui.horizontal(|ui| {
+                        if ui.button("Dismiss").clicked() {
+                            tab.message = None;
+                        }
+                        ui.colored_label(ui.visuals().warn_fg_color, message);
+                    });
+                }
             });
         }
         if let Some(cmd) = command && let Err(e) = self.run(ui.ctx(), cmd) {
@@ -193,6 +216,9 @@ impl Games {
         }
         let i = self.index.active;
         ui.push_id(("game", self.index.ids[i]), |ui| self.tabs[i].show(ui));
+        if let Some(game) = self.tabs[i].start.take() && let Err(e) = self.run(ui.ctx(), Command::Start(Box::new(game))) {
+            self.tabs[i].message = Some(e.to_string());
+        }
         if let Err(e) = self.save() {
             self.tabs[i].message = Some(format!("Couldn't save open tabs: {e}"));
         }
@@ -223,6 +249,47 @@ mod tests {
         );
         h.run_steps(3);
         h
+    }
+
+    #[test]
+    fn the_file_menu_starts_games_without_losing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        let fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
+        let setup = crate::library::Setup { name: "Pawn ending".into(), fen: fen.into() };
+        h.state_mut().as_mut().unwrap().tabs[0].workshop.library.setups.push(setup);
+        h.run_steps(3);
+        let (file, new) = (h.get_by_label("File").rect(), h.get_by_label("+ New tab").rect());
+        assert!(file.right() <= new.left());
+        let start = |h: &mut Harness<'static, Option<Games>>| {
+            h.get_by_label("File").click();
+            h.run_steps(3);
+            for label in ["Load position…", "Load fairy pieces…", "Open game…", "Save position…", "Save fairy pieces…", "Save game…"] {
+                h.get_by_label(label);
+            }
+            h.get_by_label_contains("Start from set-up").click();
+            h.run_steps(3);
+            if let Some(folder) = std::env::var_os("SHOTS") {
+                h.render().unwrap().save(Path::new(&folder).join("file-menu.png")).unwrap();
+            }
+            h.get_by_label("Pawn ending").click();
+            h.run_steps(4);
+        };
+        // Nothing was played yet, so it takes this tab.
+        start(&mut h);
+        let games = h.state().as_ref().unwrap();
+        assert_eq!((games.tabs.len(), games.tabs[0].table.game.fen().as_str()), (1, fen));
+        for label in ["e2 White pawn", "e4"] {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+        }
+        start(&mut h);
+        let games = h.state().as_ref().unwrap();
+        assert_eq!((games.tabs.len(), games.index.active), (2, 1));
+        assert_eq!((games.tabs[0].table.game.movetext().as_str(), games.tabs[1].table.game.fen().as_str()), ("1. e4", fen));
+        drop(h);
+        let h = window(dir.path().into());
+        assert_eq!(h.state().as_ref().unwrap().tabs[1].table.game.fen(), fen);
     }
 
     #[test]
