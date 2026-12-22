@@ -415,3 +415,24 @@ fn arrows_snap_to_legal_moves() {
     h.state_mut().as_mut().unwrap().keep_settings(path);
     assert!(h.state().as_ref().unwrap().board.snap);
 }
+
+/// A knight takes all there is, without rules: fifteen icons have to fit.
+#[test]
+fn shows_all_the_material() {
+    let mut h = window(Seat::Human, Seat::Human);
+    set_position(&mut h, "rnbq1bnr/pppppppp/8/8/8/8/N7/k6K w - - 0 1");
+    let table = &mut h.state_mut().as_mut().unwrap().table;
+    let squares = ["a8", "b8", "c8", "d8", "f8", "g8", "h8", "a7", "b7", "c7", "d7", "e7", "f7", "g7", "h7"];
+    let mut from = "a2";
+    for (n, to) in squares.into_iter().enumerate() {
+        table.game.play_unchecked(&format!("{from}{to}")).unwrap();
+        from = to;
+        if n < 14 {
+            table.game.play(if n % 2 == 0 { "a1b1" } else { "b1a1" }).unwrap();
+        }
+    }
+    h.run_steps(3);
+    let icons = h.get_by_label_contains("White has taken: queen, rook, rook").rect();
+    assert!(h.state().as_ref().unwrap().table.game.taken(cozy_chess::Color::White).len() == 15 && icons.width() <= 190.0);
+    shot(&mut h, "material-all");
+}

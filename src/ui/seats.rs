@@ -2,7 +2,7 @@
 
 use super::board::DARK;
 use super::look::{self, OUTLINE, WHITE};
-use super::art::{paint_piece, paint_player};
+use super::art::{paint_icon, paint_player};
 use super::{ChessApp, engine_seat};
 use crate::game::{Game, color_name, piece_name};
 use crate::player::Seat;
@@ -229,7 +229,11 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
     let mut spots = Vec::new();
     for (i, piece) in taken.iter().enumerate() {
         if i > 0 {
-            x += if taken[i - 1] == *piece { SIZE * 0.55 } else { SIZE * 0.95 };
+            x += match (taken[i - 1] == *piece, piece) {
+                (true, cozy_chess::Piece::Pawn) => 8.0,
+                (true, _) => 11.0,
+                _ => 15.0,
+            };
         }
         spots.push((x, *piece));
     }
@@ -240,7 +244,7 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
         ui.painter().rect_filled(back, 4.0, DARK);
         end = back.right() + 6.0;
         for (x, piece) in spots {
-            paint_piece(ui.painter(), Rect::from_min_size(row.min + vec2(x, 0.0), Vec2::splat(SIZE)), piece, !side);
+            paint_icon(ui.painter(), row.min + vec2(x, 0.0), SIZE, piece, !side, DARK);
         }
     }
     if lead != 0 {
