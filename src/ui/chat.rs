@@ -41,12 +41,12 @@ impl ChessApp {
                 EntryKind::Said => {
                     let mv = entry.about.filter(|_| self.table.chat_partner().is_none());
                     let mv = mv.and_then(|n| self.table.game.moves().get(n - 1)).map(|m| m.shown.as_str());
-                    self.bubble(ui, entry.from, mv, RichText::new(&entry.text));
+                    self.say(ui, entry.from, mv, RichText::new(&entry.text));
                 }
                 EntryKind::Told { host: true, .. } => own(ui, RichText::new(&entry.text)),
                 EntryKind::Told { host: false, .. } => {
                     let to = format!("to {}", color_name(!entry.from));
-                    self.bubble(ui, entry.from, Some(&to), RichText::new(&entry.text));
+                    self.say(ui, entry.from, Some(&to), RichText::new(&entry.text));
                 }
                 EntryKind::Note => {
                     let text = format!("{}: {}", self.table.seat(entry.from).name(), entry.text);
@@ -57,7 +57,7 @@ impl ChessApp {
         if let Some((side, text)) = self.table.commenting() {
             let text = prompt::read_answer(text).said;
             let text = if text.is_empty() { RichText::new("Commenting…").weak() } else { RichText::new(text) };
-            self.bubble(ui, side, None, text);
+            self.say(ui, side, None, text);
         }
         let Some(side) = self.table.busy().filter(|s| matches!(self.table.seat(*s), Seat::Agent { .. })) else {
             return;
@@ -73,35 +73,12 @@ impl ChessApp {
             let start = live.thought.char_indices().rev().nth(400).map_or(0, |(i, _)| i);
             RichText::new(&live.thought[start..]).weak()
         };
-        self.bubble(ui, side, None, text);
+        self.say(ui, side, None, text);
     }
 
-    /// One message beside its player's king; a person's own are on the right, without one.
-    fn bubble(&self, ui: &mut Ui, from: Color, about: Option<&str>, text: RichText) {
+    fn say(&self, ui: &mut Ui, from: Color, about: Option<&str>, text: RichText) {
         let seat = self.table.seat(from);
-        if *seat == Seat::Human {
-            own(ui, text);
-            return;
-        }
-        ui.horizontal_top(|ui| {
-            avatar(ui, seat, from, 28.0);
-            Frame::new().fill(BLACK).corner_radius(10).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.set_width(ui.available_width() - 6.0);
-                    ui.horizontal(|ui| {
-                        ui.scope(|ui| {
-                            ui.set_max_width(ui.available_width() - 70.0);
-                            ui.add(Label::new(RichText::new(seat.name()).font(look::semibold(12.0))).truncate());
-                        });
-                        if let Some(about) = about {
-                            ui.label(RichText::new(about).small().weak());
-                        }
-                    });
-                    ui.label(text);
-                });
-            });
-        });
+        bubble(ui, seat, &seat.name(), from, about, text);
     }
 
     fn composer(&mut self, ui: &mut Ui) {
@@ -127,8 +104,35 @@ impl ChessApp {
     }
 }
 
+/// One message beside its player's king; a person's own are on the right, without one.
+pub(super) fn bubble(ui: &mut Ui, seat: &Seat, name: &str, from: Color, about: Option<&str>, text: RichText) {
+    if *seat == Seat::Human {
+        own(ui, text);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        avatar(ui, seat, from, 28.0);
+        Frame::new().fill(BLACK).corner_radius(10).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.set_width(ui.available_width() - 6.0);
+                ui.horizontal(|ui| {
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width() - 70.0);
+                        ui.add(Label::new(RichText::new(name).font(look::semibold(12.0))).truncate());
+                    });
+                    if let Some(about) = about {
+                        ui.label(RichText::new(about).small().weak());
+                    }
+                });
+                ui.label(text);
+            });
+        });
+    });
+}
+
 /// What the person wrote.
-fn own(ui: &mut Ui, text: RichText) {
+pub(super) fn own(ui: &mut Ui, text: RichText) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         Frame::new().fill(WHITE).corner_radius(10).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.set_max_width(ui.available_width() * 0.8);

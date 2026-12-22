@@ -20,6 +20,7 @@ mod end;
 mod install;
 pub mod look;
 mod motion;
+mod replay;
 mod review;
 mod seats;
 mod speech;
@@ -45,6 +46,8 @@ pub struct ChessApp {
     fen: String,
     message: Option<String>,
     pub review: Option<Review>,
+    files: replay::Files,
+    replayed: Option<crate::pgn::Record>,
     /// The review fills the window; otherwise it only accompanies the game.
     reviewing: bool,
     /// Review the game while it is played.
@@ -115,6 +118,8 @@ impl ChessApp {
             fen: String::new(),
             message: None,
             review: None,
+            files: replay::Files::default(),
+            replayed: None,
             reviewing: false,
             live: false,
             loose: false,
@@ -254,7 +259,8 @@ impl ChessApp {
             }
             self.arrow_menu(ui, size);
             self.speech_menu(ui, size);
-            MenuButton::from_button(Button::new("Position").min_size(size)).ui(ui, |ui| {
+            MenuButton::from_button(Button::new("Game").min_size(size)).ui(ui, |ui| {
+                self.file_menu(ui);
                 if ui.button("Copy PGN").clicked() {
                     ui.ctx().copy_text(self.table.pgn());
                     ui.close();
@@ -412,6 +418,7 @@ impl ChessApp {
             self.add_engine(found);
         }
         self.follow_install();
+        self.follow_files();
         if self.track_usage {
             self.watch_usage();
         }
@@ -425,6 +432,10 @@ impl ChessApp {
         self.table.game.restyle(&self.workshop.library.pieces);
         self.follow_end(ui.ctx());
         self.follow_review(ui.ctx());
+        if self.replayed.is_some() {
+            self.show_replay(ui);
+            return;
+        }
         if self.reviewing {
             self.show_review(ui);
             return;

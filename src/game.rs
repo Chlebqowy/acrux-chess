@@ -18,8 +18,6 @@ pub use kind::{Kind, Kinds, Piece, Rule};
 pub use position::{Board, Move};
 pub use skill::{Skill, variant};
 
-/// Marks an illegal move in a PGN, as a PGN comment.
-const ILLEGAL: &str = " {illegal}";
 
 /// A legal move with its two spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +270,11 @@ impl Game {
         if let Some(outcome) = self.outcome() {
             return Err(format!("The game is over: {}", outcome.text()));
         }
+        self.play_on(text)
+    }
+
+    /// The same for a game that went on after a draw could have been claimed.
+    pub fn play_on(&mut self, text: &str) -> Result<&Played, String> {
         let legal = self.find(text)?;
         let before = self.board().clone();
         let mut after = before.clone();
@@ -546,17 +549,27 @@ impl Game {
         out.join(" ")
     }
 
-    pub fn pgn(&self, white: &str, black: &str) -> String {
+    /// A PGN's tags: the seven every file has, `more`, and the start if it isn't the usual one.
+    pub(crate) fn tags(&self, white: &str, black: &str, more: &[(&str, String)]) -> String {
         let result = self.outcome().map_or("*", Outcome::score);
         let tag = |name: &str, value: &str| {
-            format!("[{name} \"{}\"]\n", value.replace('\\', "\\\\").replace('"', "\\\""))
+            format!("[{name} \"{}\"]\n", value.replace(['\n', '\r'], " ").replace('\\', "\\\\").replace('"', "\\\""))
         };
-        let mut out = tag("Event", "Acrux Chess") + &tag("White", white) + &tag("Black", black) + &tag("Result", result);
+        let roster = [("Event", "Acrux Chess"), ("Site", "?"), ("Date", "????.??.??"), ("Round", "?"), ("White", white), ("Black", black), ("Result", result)];
+        let mut out: String = roster.iter().map(|(name, value)| tag(name, value)).collect();
+        out.extend(more.iter().map(|(name, value)| tag(name, value)));
         if !self.is_standard_start() {
             out += &(tag("SetUp", "1") + &tag("FEN", &self.start().to_string()));
         }
+        out
+    }
+
+    pub fn pgn(&self, white: &str, black: &str) -> String {
+        let result = self.outcome().map_or("*", Outcome::score);
+        let out = self.tags(white, black, &[]);
         let text = Self::numbered(&self.moves, self.start().fullmove_number(), |_, m| {
-            format!("{}{}", m.shown, if m.legal { "" } else { ILLEGAL })
+            // As a PGN comment, with the move in UCI.
+            if m.legal { m.shown.clone() } else { format!("{} {{illegal: {}}}", m.shown, m.uci) }
         });
         format!("{out}\n{text}{}{result}\n", if text.is_empty() { "" } else { " " })
     }

@@ -280,7 +280,7 @@ fn illegal_moves_can_be_played() {
     g.play_unchecked("a7a4").unwrap();
     g.play("d4").unwrap();
     assert_eq!(g.movetext(), "1. e4 a4 2. d4");
-    assert!(g.pgn("", "").contains("1. e4 ia7a4 {illegal} 2. d4"));
+    assert!(g.pgn("", "").contains("1. e4 ia7a4 {illegal: a7a4} 2. d4"));
     assert!(g.uci_position(Skill::Chess).ends_with(" 2 moves d2d4"), "{}", g.uci_position(Skill::Chess));
     assert_eq!(g.replay().iter().map(Game::fen).collect::<Vec<_>>().last(), Some(&g.fen()));
     for _ in 0..3 {

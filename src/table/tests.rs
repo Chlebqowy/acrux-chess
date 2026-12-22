@@ -258,7 +258,7 @@ fn agents_arent_told_that_moves_go_unchecked() {
     for mv in ["a1a2", "a7a4", "Q@h5"] {
         t.game.play_unchecked(mv).unwrap();
     }
-    assert!(t.game.moves()[0].shown == "Ria1a2 ia2--" && t.game.moves()[2].shown == "Qi--h5" && t.game.pgn("", "").contains("{illegal}"));
+    assert!(t.game.moves()[0].shown == "Ria1a2 ia2--" && t.game.moves()[2].shown == "Qi--h5" && t.game.pgn("", "").contains("{illegal: "));
     let side = Color::Black;
     let sent = prompt::briefing(side, "x", false, t.checked(), &[])
         + &prompt::move_request(&t.game, side, t.checked(), true, "", &[])

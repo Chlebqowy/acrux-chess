@@ -528,7 +528,7 @@ fn a_drawn_piece_plays_and_its_arrows_follow_the_drawing() {
     h.state_mut().as_mut().unwrap().keep_pieces(path);
     h.run_steps(2);
     assert_eq!((workshop(&h).library.pieces.len(), workshop(&h).library.setups[0].name.as_str()), (1, "Duel"));
-    click(&mut h, &["Position", "Duel"]);
+    click(&mut h, &["Game", "Duel"]);
     assert!(game(&h).board().has_fairies() && game(&h).moves().is_empty());
 }
 
@@ -827,4 +827,45 @@ fn an_agent_keeps_its_voice() {
     click(&mut h, &["Speech", &format!("Always {name}'s voice")]);
     h.run_steps(3);
     assert!(Settings::load(&path).own_voices.is_empty());
+}
+
+#[test]
+fn a_saved_game_is_gone_through_by_hand() {
+    use acrux_chess::pgn;
+    let text = "[White \"Claude Code (opus)\"]\n[Black \"Stockfish 17.1\"]\n[Result \"*\"]\n\n\
+        {[%eval 0.3]} {Host: Play boldly!} 1. e4 {[%eval 0.35] Rating: Book.} {[%cal Gg1f3,Ye7e5] White: I take the centre and eye f3.} \
+        {White to Black: Good luck!} 1... e5 {[%eval 0.3] Rating: Best.} {Black: Solid.} \
+        2. iQd1f7 {illegal: d1f7} {[%eval -9] Rating: Illegal. Better: Nf3 (2. Nf3 Nc6)} {White: Surprise!} 2... Kxf7 $3 {[%eval -9.5] Rating: Brilliant.} *";
+    let mut h = window(Seat::Human, Seat::Human);
+    click(&mut h, &["e2 White pawn", "e4"]);
+    h.state_mut().as_mut().unwrap().replay(pgn::read(text).unwrap());
+    h.run_steps(6);
+    shot(&mut h, "replay-start");
+    let ply = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().replayed().map(|r| r.review.ply);
+    assert_eq!(ply(&h), Some(0));
+    assert!(h.query_by_label("Play boldly!").is_some() && h.query_by_label("Surprise!").is_none());
+    click(&mut h, &["Next"]);
+    h.run_steps(6);
+    assert!(h.query_by_label("Good luck!").is_some() && h.query_by_label("e4 White pawn").is_some());
+    shot(&mut h, "replay-first");
+    for _ in 0..2 {
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(6);
+    }
+    shot(&mut h, "replay-illegal");
+    assert!(h.query_by_label("Surprise!").is_some() && h.query_by_label("f7 White queen").is_some());
+    click(&mut h, &["End"]);
+    h.run_steps(12);
+    shot(&mut h, "replay-end");
+    assert_eq!(ply(&h), Some(4));
+    // The game on the board is as it was.
+    click(&mut h, &["Close"]);
+    assert_eq!((ply(&h), game(&h).movetext()), (None, "1. e4".to_owned()));
+    let file = h.state().as_ref().unwrap().file();
+    assert_eq!(pgn::read(&file).unwrap().game.movetext(), "1. e4");
+    click(&mut h, &["Game"]);
+    assert!(h.query_by_label("Open game…").is_some());
+    shot(&mut h, "game-menu");
+    click(&mut h, &["Analyse on chess.com"]);
+    assert!(h.query_by_label_contains("Paste it under").is_some());
 }

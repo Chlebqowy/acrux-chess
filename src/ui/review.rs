@@ -201,7 +201,7 @@ impl ChessApp {
     }
 }
 
-fn keys(ui: &Ui, review: &mut Review) {
+pub(super) fn keys(ui: &Ui, review: &mut Review) {
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
@@ -222,7 +222,7 @@ fn keys(ui: &Ui, review: &mut Review) {
     });
 }
 
-fn notes(review: &Review, ply: usize) -> Notes {
+pub(super) fn notes(review: &Review, ply: usize) -> Notes {
     let Some(at) = ply.checked_sub(1) else { return Notes::default() };
     let Some(judged) = &review.judged[at] else { return Notes::default() };
     let better = judged.better.as_ref().filter(|_| judged.verdict.is_error()).map(|b| (b.from, b.to));
@@ -232,15 +232,18 @@ fn notes(review: &Review, ply: usize) -> Notes {
 
 /// `12. Qe2` or `12... Kd8`.
 pub(super) fn numbered(review: &Review, ply: usize) -> String {
-    let before = review.positions[ply - 1].board().fullmove_number();
-    let mv = &review.positions[ply].moves()[ply - 1];
+    numbered_in(&review.positions[ply], ply)
+}
+
+pub(super) fn numbered_in(game: &crate::game::Game, ply: usize) -> String {
+    let mv = &game.moves()[ply - 1];
     let dots = if mv.by == Color::White { "." } else { "..." };
-    format!("{before}{dots} {}", mv.shown)
+    format!("{}{dots} {}", game.positions()[ply - 1].fullmove_number(), mv.shown)
 }
 
 /// White's winning chances over the game: the light part is White's. Hover for a move, click to go
 /// there: then it returns `true`.
-fn graph(ui: &mut Ui, review: &mut Review, height: f32) -> bool {
+pub(super) fn graph(ui: &mut Ui, review: &mut Review, height: f32) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "White's winning chances by move"));
     let painter = ui.painter_at(rect);
@@ -268,7 +271,10 @@ fn graph(ui: &mut Ui, review: &mut Review, height: f32) -> bool {
         use Verdict::{Blunder, Brilliant, Great, Illegal, Miss, Mistake};
         if let Some(judged) = judged.as_ref().filter(|j| matches!(j.verdict, Brilliant | Great | Mistake | Miss | Blunder | Illegal)) {
             let radius = if matches!(judged.verdict, Brilliant | Blunder) { 5.5 } else { 4.0 };
-            painter.circle(points[n + 1], radius, color(judged.verdict), Stroke::new(1.5, BLACK));
+            // A file may have ratings without evaluations.
+            if let Some(point) = points.get(n + 1) {
+                painter.circle(*point, radius, color(judged.verdict), Stroke::new(1.5, BLACK));
+            }
         }
     }
     let mut picked = false;
@@ -291,7 +297,7 @@ fn graph(ui: &mut Ui, review: &mut Review, height: f32) -> bool {
     picked
 }
 
-fn steps(ui: &mut Ui, review: &mut Review) {
+pub(super) fn steps(ui: &mut Ui, review: &mut Review) {
     let last = review.positions.len() - 1;
     ui.horizontal(|ui| {
         let ply = review.ply;
@@ -368,7 +374,7 @@ pub(super) fn summary(ui: &mut Ui, review: &Review, names: &[String; 2]) {
 }
 
 /// White's share of the board's height, White's side matching the board's.
-fn bar(ui: &mut Ui, eval: Option<(f64, String)>, flipped: bool) {
+pub(super) fn bar(ui: &mut Ui, eval: Option<(f64, String)>, flipped: bool) {
     let area = ui.available_rect_before_wrap().shrink2(vec2(6.0, 12.0));
     let (chance, text) = eval.unwrap_or((50.0, "…".into()));
     let (white, black) = (WHITE, BLACK);

@@ -156,12 +156,24 @@ pub struct Review {
     pub outcome: Option<Outcome>,
     todo: UnboundedSender<(usize, Game)>,
     results: mpsc::Receiver<Result<(usize, Eval), String>>,
-    task: tokio::task::JoinHandle<()>,
+    /// None is running for a review from a file.
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// What a file says about a position and the move that led to it.
+#[derive(Debug, Clone, Default)]
+pub struct Noted {
+    pub score: Option<Score>,
+    pub verdict: Option<Verdict>,
+    /// The better move in SAN, and the line it starts.
+    pub better: Option<(String, String)>,
 }
 
 impl Drop for Review {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -197,8 +209,59 @@ impl Review {
             outcome: game.outcome(),
             todo,
             results,
-            task,
+            task: Some(task),
         }
+    }
+
+    /// One that was made earlier. `noted` has one more than there are moves, for the start. It begins there.
+    pub fn recorded(game: &Game, engine: &str, noted: Vec<Noted>, result: &str) -> Self {
+        let positions = game.replay();
+        let last = positions.len() - 1;
+        let known = noted.iter().any(|n| n.score.is_some());
+        let openings = openings();
+        let mut in_book = true;
+        let mut evals: Vec<Option<Eval>> = Vec::new();
+        for (n, position) in positions.iter().enumerate() {
+            in_book &= position.is_standard_start() && position.moves().last().is_none_or(|m| m.legal);
+            let opening = openings.get(&position.board().key()).copied().filter(|_| in_book);
+            in_book &= n == 0 || opening.is_some();
+            let score = noted.get(n).and_then(|n| n.score);
+            let mut eval = score.map(|s| Eval { chance: chance(s), text: s.to_string(), opening: None, brilliant: false, lines: Vec::new() });
+            // The end has no evaluation, but a result.
+            if eval.is_none() && known && n == last && n > 0 {
+                let chance = match result {
+                    "1-0" => Some(100.0),
+                    "0-1" => Some(0.0),
+                    "1/2-1/2" | "½-½" => Some(50.0),
+                    _ => None,
+                };
+                eval = chance.map(|chance| Eval { chance, text: result.into(), opening: None, brilliant: false, lines: Vec::new() });
+            }
+            evals.push(eval.map(|e| Eval { opening, ..e }));
+        }
+        let judge = |n: usize| {
+            let (before, noted) = (&positions[n - 1], noted.get(n)?);
+            let accuracy = match (&evals[n - 1], &evals[n]) {
+                (Some(was), Some(is)) => move_accuracy(for_side(was.chance, before.turn()), for_side(is.chance, before.turn())),
+                _ => 0.0,
+            };
+            let better = noted.better.as_ref().and_then(|(san, line)| {
+                let found = before.find(san).ok()?;
+                Some(Better { from: found.mv.from, to: found.mv.to, san: san.clone(), line: line.clone() })
+            });
+            Some(Judged { verdict: noted.verdict?, accuracy, better })
+        };
+        let judged = (1..=last).map(judge).collect();
+        // Nobody sends or listens.
+        let ((todo, _), (_, results)) = (unbounded_channel(), mpsc::channel());
+        Self { evals, judged, ply: 0, engine: engine.into(), keen: true, trouble: None, outcome: game.outcome(), todo, results, task: None, positions }
+    }
+
+    /// Whether it is about exactly this game.
+    pub fn is_of(&self, game: &Game) -> bool {
+        let known = &self.positions[self.positions.len() - 1];
+        let mut both = game.moves().iter().zip(known.moves());
+        game.start() == known.start() && game.moves().len() == known.moves().len() && both.all(|(a, b)| a.uci == b.uci && a.legal == b.legal)
     }
 
     /// Takes in the moves `game` has gained. `false` if it is no longer the same game, after a

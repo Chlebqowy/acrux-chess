@@ -902,36 +902,47 @@ impl Table {
         out
     }
 
-    /// The arrows to draw at a point of the game, and whether they are fresh: those of the last move,
-    /// and before them the plans of the move it answered, as far as the piece is still there.
+    /// The arrows to draw at a point of the game. See [`ideas`].
     pub fn ideas(&self, ply: usize) -> Vec<(Arrow, bool)> {
-        let mut out = Vec::new();
-        for (about, fresh) in [(ply.wrapping_sub(1), false), (ply, true)] {
-            let Some(entry) = self.log.iter().rev().find(|e| e.about == Some(about) && !e.arrows.is_empty()) else { continue };
-            let now = self.game.after(ply);
-            let mut before = Vec::new();
-            for arrow in &entry.arrows {
-                // The reply has been played by now, this one or another.
-                if fresh || (!arrow.reply && now.reaches(arrow.side, &before, arrow.from, arrow.to)) {
-                    out.push((*arrow, fresh));
-                }
-                before.push((arrow.from, arrow.to));
-            }
-        }
-        out
+        let about = |ply| self.log.iter().rev().find(|e| e.about == Some(ply) && !e.arrows.is_empty());
+        ideas(&self.game, ply, |ply| about(ply).map(|e| e.arrows.as_slice()))
     }
 
     fn mark_answered(&mut self, messages: usize) {
         self.log.iter_mut().filter(|e| !e.answered).take(messages).for_each(|e| e.answered = true);
     }
 
-    pub fn pgn(&self) -> String {
-        let name = |side| match self.seat(side) {
+    /// The players as they are called in a PGN.
+    pub fn names(&self) -> [String; 2] {
+        Color::ALL.map(|side| match self.seat(side) {
             Seat::Human => "Human".to_owned(),
             seat => seat.name(),
-        };
-        self.game.pgn(&name(Color::White), &name(Color::Black))
+        })
     }
+
+    pub fn pgn(&self) -> String {
+        let [white, black] = self.names();
+        self.game.pgn(&white, &black)
+    }
+}
+
+/// The arrows to draw at a point of a game, and whether they are fresh: those `about` the last move,
+/// and before them the plans of the move it answered, as far as the piece is still there.
+pub fn ideas<'a>(game: &Game, ply: usize, about: impl Fn(usize) -> Option<&'a [Arrow]>) -> Vec<(Arrow, bool)> {
+    let mut out = Vec::new();
+    for (about, fresh) in [(ply.checked_sub(1).and_then(&about), false), (about(ply), true)] {
+        let Some(arrows) = about else { continue };
+        let now = game.after(ply);
+        let mut before = Vec::new();
+        for arrow in arrows {
+            // The reply has been played by now, this one or another.
+            if fresh || (!arrow.reply && now.reaches(arrow.side, &before, arrow.from, arrow.to)) {
+                out.push((*arrow, fresh));
+            }
+            before.push((arrow.from, arrow.to));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

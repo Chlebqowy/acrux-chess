@@ -1,6 +1,7 @@
 //! Acrux Chess: people, coding agents and UCI engines at one chess board.
 //!
 //! * [`game`]: the rules. Every move goes through `Game::play`.
+//! * [`pgn`]: games as files, with comments and ratings.
 //! * [`prompt`]: what agents are told, and how their answers are read.
 //! * [`library`]: the fairy pieces and set-ups someone made.
 //! * [`player`]: the workers behind agents (Acrux's backends) and engines (UCI).
@@ -13,6 +14,7 @@
 
 pub mod game;
 pub mod library;
+pub mod pgn;
 pub mod player;
 pub mod prompt;
 pub mod review;

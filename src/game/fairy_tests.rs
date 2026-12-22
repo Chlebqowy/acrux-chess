@@ -302,7 +302,7 @@ fn illegal_fairy_moves_can_be_played() {
             assert_eq!(m.san, san, "{text}");
         }
         assert_eq!(m.shown, shown, "{text}");
-        assert!(!m.legal && g.pgn("", "").contains("{illegal}"));
+        assert!(!m.legal && g.pgn("", "").contains("{illegal: "));
         if fen.contains('/') {
             assert_eq!(g.fen(), fen, "{text}");
         }

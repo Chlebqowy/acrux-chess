@@ -74,6 +74,13 @@ along with every request for a move, so a change counts from the next one; the o
 **Saved game.** A game that hasn't ended is saved after every move, with its players, their settings and the chat, and
 continues when the app starts again (`~/.local/state/acrux-chess/game.json`).
 
+**Games as files.** "Game" > "Save game…" writes a PGN file with every comment and message, idea arrows, evaluations and
+move ratings. "Open game…" shows such a file, or a PGN from elsewhere, for going through it by buttons or arrow keys; with
+speech on, each move's comments are read again. Illegal moves (`{illegal: d1f7}`) and fairy pieces (a tag of their own)
+come back too, though other programs can't follow those. The game on the board stays as it is. "Analyse on chess.com"
+copies the moves and opens its analysis board, where you paste them; after illegal moves or fairy pieces it copies only the
+part from which on everything is ordinary chess.
+
 **The end.** A card over the board shows the result, both sides' accuracy and how many moves of each kind they made. An
 engine rates the moves as soon as the game ends, if the live review hasn't already.
 

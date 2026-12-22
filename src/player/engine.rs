@@ -137,6 +137,19 @@ pub enum Score {
     Mate(i64),
 }
 
+/// As a PGN's `[%eval …]` has it: `0.35`, `#-3`.
+impl std::str::FromStr for Score {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        if let Some(moves) = text.strip_prefix('#') {
+            return moves.parse().map(Self::Mate).map_err(|_| ());
+        }
+        let pawns: f64 = text.parse().map_err(|_| ())?;
+        if pawns.is_finite() { Ok(Self::Centipawns((pawns * 100.0).round() as i64)) } else { Err(()) }
+    }
+}
+
 impl std::fmt::Display for Score {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

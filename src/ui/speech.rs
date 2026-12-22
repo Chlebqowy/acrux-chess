@@ -203,6 +203,13 @@ fn is_spoken(kind: EntryKind) -> bool {
     matches!(kind, EntryKind::Said | EntryKind::Told { host: false, .. })
 }
 
+/// Reads something that isn't from the game on the board, if speech is on.
+pub(super) fn say_with(speech: &Speech, text: &str, kinds: &[crate::game::Kind], voice: &Blend) {
+    if let Some(speaker) = speech.speaker.as_ref().filter(|_| speech.on) {
+        speaker.say(&with_names(text, kinds), Style { voice: voice.clone(), speed: speech.speed, volume: speech.volume });
+    }
+}
+
 /// The voices of one side, each with its share if there are several.
 fn blend_menu(ui: &mut Ui, side: Color, blend: &mut Blend, known: &[String], on: bool) {
     let (mut gone, mut set) = (None, None);
