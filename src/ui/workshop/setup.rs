@@ -5,7 +5,7 @@ use super::super::art::paint_piece;
 use super::super::look;
 use super::{Workshop, checkered, heading, piece_button};
 use crate::game::position::Rights;
-use crate::game::{Board, Game, Kinds, Piece, color_name};
+use crate::game::{Board, Game, Kinds, Piece, color_name, Skill};
 use crate::library::Setup;
 use cozy_chess::{Color, File, Rank, Square};
 use egui::{Button, PointerButton, Rect, Role, Sense, TextEdit, Ui, Vec2, WidgetInfo, vec2};
@@ -150,8 +150,8 @@ impl ChessApp {
         let start = ui.add_enabled_ui(game.is_ok(), |ui| ui.add_sized(size, look::main_button("Play this position"))).inner;
         match &game {
             Ok(game) => {
-                if let Some(why) = game.beyond_engines() {
-                    ui.weak(format!("{why}, so this is for people and agents."));
+                if game.beyond(Skill::Chess).is_some() {
+                    ui.weak("Of the engines, the built-in one can play this.");
                 }
             }
             Err(why) => drop(ui.colored_label(ui.visuals().warn_fg_color, why)),

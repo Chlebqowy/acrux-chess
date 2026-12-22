@@ -323,7 +323,7 @@ impl ChessApp {
                     } else {
                         "An engine judges each move as it is played. You also see who stands better, which is a help"
                     })
-                    .on_disabled_hover_text(self.table.game.unreviewable().unwrap_or("Needs a UCI engine"));
+                    .on_disabled_hover_text("Needs a UCI engine");
             });
             // The rest is for games without a person.
             if !alone {

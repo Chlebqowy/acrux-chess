@@ -5,7 +5,8 @@ use super::look::{BLACK, WHITE};
 use super::{ChessApp, backdrop, side_panel, tiles};
 use super::board::Notes;
 use crate::game::color_name;
-use crate::player::engine::Found;
+use crate::game::Skill;
+use crate::player::engine::{Found, skill};
 use crate::review::{Review, Verdict};
 use cozy_chess::Color;
 use egui::{
@@ -49,21 +50,22 @@ impl ChessApp {
         }
     }
 
-    /// `None` too if it couldn't make sense of the game.
+    /// The strongest engine that can make sense of the whole game.
     pub(super) fn reviewer(&self) -> Option<&Found> {
-        if self.table.game.unreviewable().is_some() {
-            return None;
-        }
-        self.engines.iter().find(|e| e.name.to_lowercase().contains("stockfish")).or(self.engines.first())
+        let rank = |e: &&Found| match skill(&e.path) {
+            Skill::Any => 2,
+            _ if e.name.to_lowercase().contains("stockfish") => 0,
+            _ => 1,
+        };
+        let able = |e: &&Found| self.table.game.unreviewable(skill(&e.path)).is_none();
+        self.engines.iter().filter(able).min_by_key(rank)
     }
 
     pub(super) fn review_button(&mut self, ui: &mut Ui, size: egui::Vec2) {
         // While a person is still playing, an engine's opinion is help, so only the live review gives it.
         let over = self.table.game.outcome().is_some() || self.table.waiting();
         let ready = (over || self.review.is_some()) && !self.table.game.moves().is_empty() && self.reviewer().is_some();
-        let why = if let Some(why) = self.table.game.unreviewable() {
-            why
-        } else if self.reviewer().is_none() {
+        let why = if self.reviewer().is_none() {
             "Needs a UCI engine: add one from a player menu"
         } else {
             "Available when the game is over"

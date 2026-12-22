@@ -219,7 +219,7 @@ fn repetition_counts_rights() {
 #[test]
 fn engine_position_and_pgn() {
     let g = played("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 O-O");
-    assert_eq!(g.uci_position(), "position startpos moves e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 e1g1");
+    assert_eq!(g.uci_position(Skill::Chess), "position startpos moves e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 e1g1");
     let mut g = game("4k3/8/8/8/8/8/P7/4K3 b - - 0 12");
     g.play("Kd8").unwrap();
     g.play("a4").unwrap();
@@ -270,7 +270,7 @@ fn illegal_moves_can_be_played() {
         let g = forced(&start, text);
         assert_eq!((g.moves()[0].san.as_str(), g.fen().as_str()), (san, fen), "{text}");
         assert!(!g.moves()[0].legal);
-        assert_eq!(g.uci_position(), format!("position fen {fen}"));
+        assert_eq!(g.uci_position(Skill::Chess), format!("position fen {fen}"));
     }
     assert_eq!(forced("k7/8/8/P7/8/8/8/7K w - - 0 1", "a5b8").fen(), "kQ6/8/8/8/8/8/8/7K b - - 0 1");
 
@@ -281,7 +281,7 @@ fn illegal_moves_can_be_played() {
     g.play("d4").unwrap();
     assert_eq!(g.movetext(), "1. e4 a4 2. d4");
     assert!(g.pgn("", "").contains("1. e4 ia7a4 {illegal} 2. d4"));
-    assert!(g.uci_position().ends_with(" 2 moves d2d4"), "{}", g.uci_position());
+    assert!(g.uci_position(Skill::Chess).ends_with(" 2 moves d2d4"), "{}", g.uci_position(Skill::Chess));
     assert_eq!(g.replay().iter().map(Game::fen).collect::<Vec<_>>().last(), Some(&g.fen()));
     for _ in 0..3 {
         assert!(g.undo());

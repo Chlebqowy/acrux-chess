@@ -398,8 +398,43 @@ fn engines_that_only_know_chess_say_so() {
     let mut t = table(engine(), Seat::Human);
     t.new_game(Game::with_kinds("4k3/8/8/8/8/8/8/A3K3 w - - 0 1", &[kind]).unwrap());
     t.tick();
-    assert!(t.trouble().unwrap().contains("fairy pieces") && t.pending.is_none());
+    assert!(t.trouble().unwrap().contains("only knows the pieces of chess") && t.pending.is_none());
     t.set_seat(Color::White, Seat::Human);
     t.play_human("Aa7").unwrap();
     assert_eq!(t.trouble(), None);
+}
+
+#[test]
+fn the_built_in_engine_plays_and_reviews_fairy_games() {
+    use crate::player::{builtin, engine::Found};
+    use crate::review::{Review, Verdict};
+    let (moves, captures) = crate::game::kind::model("Knook");
+    let kind = crate::game::Kind { letter: 'A', name: "Knook".into(), look: 0, pictures: Default::default(), rule: Default::default(), value: None, moves, captures };
+    let seat = Seat::Engine { name: builtin::NAME.into(), path: builtin::PATH.into(), millis: 50, elo: None };
+    let mut t = table(seat, Seat::Human);
+    t.fallback = None;
+    t.new_game(Game::with_kinds("3qk3/8/8/8/8/8/8/3AK3 w - - 0 1", &[kind]).unwrap());
+    t.paused = false;
+    let wait = |done: &mut dyn FnMut() -> bool| {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < limit, "too slow");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    wait(&mut || {
+        t.tick();
+        !t.game.moves().is_empty()
+    });
+    assert_eq!((t.trouble(), t.game.moves()[0].san.as_str()), (None, "Axd8+"));
+    t.play_human("Kxd8").unwrap();
+    let found = Found { name: builtin::NAME.into(), path: builtin::PATH.into() };
+    let mut review = Review::start(t.runtime(), &t.game, &found, 50, Arc::new(|| {}));
+    wait(&mut || {
+        review.tick();
+        assert_eq!(review.trouble, None);
+        review.done()
+    });
+    // Whatever it thinks of it, it gives no exclamation marks.
+    assert_eq!(review.judged[0].as_ref().map(|j| j.verdict), Some(Verdict::Best));
 }

@@ -40,6 +40,10 @@ that could be jumped over is in check. A move with several jumps is written with
 **Set-ups.** The other half of that screen: put pieces anywhere, save the position by name, and play from it. Both are kept
 in `~/.local/state/acrux-chess/fairy.json`. A game keeps the moves its pieces began with.
 
+**The built-in engine** plays by the app's own rules, so it can take part in any game: with whatever piece you draw, with
+checkers, or with forty queens. It looks about seven moves ahead in a second and is much weaker than Stockfish. It also
+reviews the games that no other engine can follow, but only roughly, so it never calls a move brilliant or great.
+
 **Review** (when a game is over) has an engine judge every move: chances and accuracy after lichess's formulas,
 errors with the better move, and arrow keys to step through.
 

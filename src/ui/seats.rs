@@ -4,6 +4,8 @@ use super::board::{DARK, LIGHT};
 use super::look::{self, OUTLINE, WHITE};
 use super::art::{paint_icon, paint_player};
 use super::{ChessApp, engine_seat};
+use crate::player::engine::skill;
+use crate::game::Skill;
 use crate::game::{Game, Piece, color_name};
 use crate::player::Seat;
 use crate::player::agent::efforts;
@@ -65,13 +67,17 @@ impl ChessApp {
                 });
             });
             self.agent_settings(ui, side, &mut seat);
-            if let Seat::Engine { millis, elo, .. } = &mut seat {
+            if let Seat::Engine { path, millis, elo, .. } = &mut seat {
                 ui.horizontal(|ui| {
                     let mut seconds = *millis as f64 / 1000.0;
                     ui.weak("Think");
                     let drag = DragValue::new(&mut seconds).range(0.05..=60.0).speed(0.05).max_decimals(2).suffix(" s");
                     if ui.add(drag).changed() {
                         *millis = (seconds * 1000.0).round() as u64;
+                    }
+                    // Less time is the only way to weaken it.
+                    if skill(path) == Skill::Any {
+                        return;
                     }
                     let mut limited = elo.is_some();
                     if ui.checkbox(&mut limited, "Limit strength").changed() {

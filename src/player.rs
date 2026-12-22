@@ -4,11 +4,13 @@
 use acrux::orbit::acp::ModelOption;
 use acrux::orbit::backend::BackendKind;
 use acrux::orbit::usage::UsageCommand;
+use crate::game::Game;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use tokio::runtime::Runtime;
 
 pub mod agent;
+pub mod builtin;
 pub mod engine;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -39,6 +41,7 @@ impl Seat {
         match self {
             Self::Human => "a person".into(),
             Self::Agent { .. } => format!("another AI agent, {}", self.name()),
+            Self::Engine { path, .. } if path.as_os_str() == builtin::PATH => "a simple chess engine".into(),
             Self::Engine { .. } => format!("the chess engine {}", self.name()),
         }
     }
@@ -50,8 +53,8 @@ pub struct Ask {
     /// Sent ahead of `prompt` when the agent's session is new.
     pub briefing: String,
     pub prompt: String,
-    /// The UCI `position` command, for engines.
-    pub position: String,
+    /// For engines.
+    pub game: Game,
 }
 
 #[derive(Debug, Clone)]

@@ -1,11 +1,13 @@
 //! UCI engines (Stockfish, Leela, ...), as child processes.
 
-use super::{Ask, Reporter, Say};
-use crate::game::Game;
+use super::{Ask, Reporter, Say, builtin};
+use crate::game::{Game, Skill};
 use anyhow::{Context, Result, bail};
 use cozy_chess::Color;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -25,7 +27,7 @@ pub struct Found {
     pub path: PathBuf,
 }
 
-/// Engines on PATH, then the ones set up in En Croissant.
+/// Engines on PATH, then the ones set up in En Croissant, and the built-in one.
 pub fn discover() -> Vec<Found> {
     let mut out: Vec<Found> = ON_PATH
         .into_iter()
@@ -42,7 +44,13 @@ pub fn discover() -> Vec<Found> {
             out.push(Found { name, path });
         }
     }
+    out.push(Found { name: builtin::NAME.into(), path: builtin::PATH.into() });
     out
+}
+
+/// What the engine at `path` can play with.
+pub fn skill(path: &Path) -> Skill {
+    if path.as_os_str() == builtin::PATH { Skill::Any } else { Skill::Chess }
 }
 
 pub fn name_of(path: &Path) -> String {
@@ -51,7 +59,13 @@ pub fn name_of(path: &Path) -> String {
     chars.next().map_or_else(|| "Engine".into(), |c| c.to_uppercase().chain(chars).collect())
 }
 
-pub(crate) struct Engine {
+pub(crate) enum Engine {
+    Program(Box<Program>),
+    /// With the number of lines wanted.
+    BuiltIn(usize),
+}
+
+pub(crate) struct Program {
     options: Vec<String>,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
@@ -86,40 +100,12 @@ async fn turn(
         *slot = Some(started.context("The engine didn't start in time")??);
     }
     let engine = slot.as_mut().context("No engine")?;
-    engine.send(&format!("{}\ngo movetime {millis}", ask.position)).await?;
-    let black = ask.black_to_move();
-    let search = async {
-        let mut plan = None;
-        loop {
-            let line = engine.line().await?;
-            let mut words = line.split_whitespace();
-            match words.next() {
-                Some("bestmove") => {
-                    if let Some(plan) = plan {
-                        reporter.say(ask.id, Say::Plan(plan));
-                    }
-                    return words.next().map(str::to_owned).context("The engine named no move");
-                }
-                Some("info") => {
-                    plan = line_of(&line, black).map(|(_, line)| line).or(plan);
-                    if let Some(eval) = eval_of(&line, black) {
-                        reporter.say(ask.id, Say::Eval(eval));
-                    }
-                }
-                _ => {}
-            }
-        }
-    };
-    timeout(Duration::from_millis(millis) + OVERTIME, search).await.context("The engine didn't answer in time")?
-}
-
-impl Ask {
-    /// Engines score for the side to move; people expect White's view.
-    fn black_to_move(&self) -> bool {
-        let start_black = self.position.split_whitespace().nth(3) == Some("b") && self.position.starts_with("position fen");
-        let plies = self.position.split_once(" moves ").map_or(0, |(_, m)| m.split_whitespace().count());
-        start_black ^ (plies % 2 == 1)
+    let mut told = |eval| reporter.say(ask.id, Say::Eval(eval));
+    let (best, lines) = engine.think(&ask.game, millis, &mut told).await?;
+    if let Some(plan) = lines.into_iter().next() {
+        reporter.say(ask.id, Say::Plan(plan));
     }
+    best.context("The engine named no move")
 }
 
 /// `depth 20, +0.35` or `depth 20, #-3`, from White's side.
@@ -179,6 +165,60 @@ fn line_of(info: &str, black_to_move: bool) -> Option<(usize, Line)> {
 
 impl Engine {
     pub(crate) async fn start(path: &Path, elo: Option<u32>) -> Result<Self> {
+        if skill(path) == Skill::Any {
+            return Ok(Self::BuiltIn(1));
+        }
+        Ok(Self::Program(Box::new(Program::start(path, elo).await?)))
+    }
+
+    pub(crate) async fn set(&mut self, option: &str, value: usize) -> Result<()> {
+        match self {
+            Self::Program(program) => program.set(option, value).await?,
+            Self::BuiltIn(lines) if option == "MultiPV" => *lines = value,
+            Self::BuiltIn(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Its move, and the best lines, best first. `told` hears of the evaluation on the way.
+    pub(crate) async fn think(&mut self, game: &Game, millis: u64, told: Told<'_>) -> Result<(Option<String>, Vec<Line>)> {
+        match self {
+            Self::Program(program) => program.think(game, millis, told).await,
+            Self::BuiltIn(count) => {
+                let (count, game) = (*count, game.clone());
+                let stop = Stop::default();
+                let flag = Arc::clone(&stop.0);
+                let (tx, mut news) = tokio::sync::mpsc::unbounded_channel();
+                let search = tokio::task::spawn_blocking(move || {
+                    let time = Duration::from_millis(millis);
+                    builtin::search(&game, time, count, &flag, |depth, line| {
+                        let _ = tx.send(format!("depth {depth}, {}", line.score));
+                    })
+                });
+                while let Some(eval) = news.recv().await {
+                    told(eval);
+                }
+                let lines = search.await.context("The built-in engine stopped")?;
+                Ok((lines.first().and_then(|l| l.moves.first().cloned()), lines))
+            }
+        }
+    }
+}
+
+type Told<'a> = &'a mut (dyn FnMut(String) + Send);
+
+/// Ends the built-in engine's search when nobody waits for it any more.
+#[derive(Default)]
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Program {
+    async fn start(path: &Path, elo: Option<u32>) -> Result<Self> {
         let mut command = Command::new(path);
         // Leela and others look for their files next to the program.
         if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
@@ -220,30 +260,32 @@ impl Engine {
         Ok(engine)
     }
 
-    pub(crate) async fn set(&mut self, option: &str, value: usize) -> Result<()> {
+    async fn set(&mut self, option: &str, value: usize) -> Result<()> {
         if self.options.iter().any(|o| o == option) {
             self.send(&format!("setoption name {option} value {value}")).await?;
         }
         Ok(())
     }
 
-    /// The best lines from `game`'s position, best first.
-    pub(crate) async fn analyse(&mut self, game: &Game, millis: u64) -> Result<Vec<Line>> {
-        self.send(&format!("{}\ngo movetime {millis}", game.uci_position())).await?;
+    async fn think(&mut self, game: &Game, millis: u64, told: Told<'_>) -> Result<(Option<String>, Vec<Line>)> {
+        self.send(&format!("{}\ngo movetime {millis}", game.uci_position(Skill::Chess))).await?;
         let black = game.turn() == Color::Black;
         let search = async {
             let mut lines = Vec::new();
             loop {
                 let line = self.line().await?;
-                if line.starts_with("bestmove") {
-                    return Ok(lines);
+                let mut words = line.split_whitespace();
+                if words.next() == Some("bestmove") {
+                    return Ok((words.next().map(str::to_owned), lines));
                 }
-                if let Some((rank, found)) = line_of(&line, black) {
-                    if rank < lines.len() {
-                        lines[rank] = found;
-                    } else if rank == lines.len() {
-                        lines.push(found);
-                    }
+                let Some((rank, found)) = line_of(&line, black) else { continue };
+                if let Some(eval) = eval_of(&line, black).filter(|_| rank == 0) {
+                    told(eval);
+                }
+                if rank < lines.len() {
+                    lines[rank] = found;
+                } else if rank == lines.len() {
+                    lines.push(found);
                 }
             }
         };
@@ -271,10 +313,5 @@ mod tests {
         assert_eq!(eval_of(info, true).as_deref(), Some("depth 12, -0.35"));
         assert_eq!(eval_of("info depth 9 score mate -2 pv a1a2", true).as_deref(), Some("depth 9, #2"));
         assert_eq!(eval_of("info depth 9 currmove e2e4", false), None);
-        let ask = |position: &str| Ask { id: 0, briefing: String::new(), prompt: String::new(), position: position.into() };
-        assert!(!ask("position startpos").black_to_move());
-        assert!(ask("position startpos moves e2e4").black_to_move());
-        assert!(ask("position fen 4k3/8/8/8/8/8/P7/4K3 b - - 0 12").black_to_move());
-        assert!(!ask("position fen 4k3/8/8/8/8/8/P7/4K3 b - - 0 12 moves e8d8").black_to_move());
     }
 }

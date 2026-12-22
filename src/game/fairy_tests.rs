@@ -195,20 +195,20 @@ fn games_with_fairy_pieces_replay_and_run_unchecked() {
     assert_eq!(g.play_unchecked("Axc7"), Ok(None));
     assert!(g.play_unchecked("A@a4").unwrap().is_some_and(|why| why.contains("archbishop")));
     assert_eq!(g.moves().last().unwrap().shown, "Ai--a4");
-    assert!(g.beyond_engines().is_some() && g.unreviewable().is_some());
+    assert!(g.beyond(Skill::Chess).is_some() && g.unreviewable(Skill::Chess).is_some());
 }
 
 #[test]
 fn engines_join_once_the_fairy_pieces_are_gone() {
     let mut g = Game::with_kinds("4k3/8/8/8/8/8/4a3/4K3 w - - 0 1", &[kind('A', "Pawn")]).unwrap();
-    assert!(g.beyond_engines().is_some());
+    assert!(g.beyond(Skill::Chess).is_some());
     g.play("Kxe2").unwrap();
-    assert_eq!(g.uci_position(), "position fen 4k3/8/8/8/8/8/4K3/8 b - - 0 1");
-    assert!(g.beyond_engines().is_none() && g.unreviewable().is_some());
+    assert_eq!(g.uci_position(Skill::Chess), "position fen 4k3/8/8/8/8/8/4K3/8 b - - 0 1");
+    assert!(g.beyond(Skill::Chess).is_none() && g.unreviewable(Skill::Chess).is_some());
     g.play("Kd7").unwrap_err();
     let many = Game::from_fen("4k3/8/8/8/8/PPPPPPPP/PPPPPPPP/4K3 w - - 0 1").unwrap();
-    assert!(many.beyond_engines().is_some() && many.unreviewable().is_some());
-    assert!(Game::default().beyond_engines().is_none() && Game::default().unreviewable().is_none());
+    assert!(many.beyond(Skill::Chess).is_some() && many.unreviewable(Skill::Chess).is_some());
+    assert!(Game::default().beyond(Skill::Chess).is_none() && Game::default().unreviewable(Skill::Chess).is_none());
 }
 
 #[test]

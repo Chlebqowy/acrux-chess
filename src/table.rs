@@ -2,7 +2,7 @@
 
 use crate::usage::Usage;
 use crate::game::{Game, Outcome, color_name};
-use crate::player::engine::Line;
+use crate::player::engine::{self, Line};
 use crate::player::{Ask, Report, Reporter, Say, Seat, Worker, agent};
 use crate::prompt::{self, ChatLine};
 use acrux::orbit::acp::ModelOption;
@@ -611,10 +611,11 @@ impl Table {
         self.next_id += 1;
         let chat = self.chat_for(side);
         let briefing = prompt::briefing(side, &self.seat(!side).described(), self.chat_partner().is_some(), self.checked(), &chat);
-        let ask = Ask { id, briefing, prompt, position: self.game.uci_position() };
+        let ask = Ask { id, briefing, prompt, game: self.game.clone() };
 
-        let engine = matches!(self.seat(side), Seat::Engine { .. });
-        if let Some(why) = self.game.beyond_engines().filter(|_| engine) {
+        if let Seat::Engine { path, .. } = self.seat(side)
+            && let Some(why) = self.game.beyond(engine::skill(path))
+        {
             self.trouble = Some(format!("{} can't play here: {why}", self.seat(side).name()));
             return;
         }
@@ -748,7 +749,7 @@ impl Table {
             (prompt::voice_chat_briefing(&name, side, &chat), prompt::chat_request(&self.game, side, &messages))
         };
         let id = self.new_id();
-        let ask = Ask { id, briefing, prompt, position: String::new() };
+        let ask = Ask { id, briefing, prompt, game: self.game.clone() };
         // Never the player's own session: it would learn the plan.
         let slot = &mut self.voices[side as usize];
         if slot.is_none() {

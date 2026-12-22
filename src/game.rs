@@ -7,6 +7,7 @@ mod explain;
 mod illegal;
 pub mod kind;
 pub mod position;
+mod skill;
 #[cfg(test)]
 mod fairy_tests;
 #[cfg(test)]
@@ -14,6 +15,7 @@ mod tests;
 
 pub use kind::{Kind, Kinds, Piece, Rule};
 pub use position::{Board, Move};
+pub use skill::Skill;
 
 /// Marks an illegal move in a PGN, as a PGN comment.
 const ILLEGAL: &str = " {illegal}";
@@ -412,34 +414,26 @@ impl Game {
         }
     }
 
-    /// Why no engine can play or judge the position. They know the pieces of chess only, and some crash with
-    /// more than sixteen a side.
-    pub fn beyond_engines(&self) -> Option<&'static str> {
-        if self.board().has_fairies() {
-            Some("Engines don't know fairy pieces")
-        } else if self.positions[self.plain_from()..].iter().any(crowded) {
-            Some("Engines can't play with more than 16 pieces a side")
-        } else {
-            None
-        }
+    /// Why an engine with this skill can't play or judge the position.
+    pub fn beyond(&self, skill: Skill) -> Option<String> {
+        self.positions[self.followed_from(skill)..].iter().find_map(|p| skill.misses(p))
     }
 
-    /// Why no engine can judge the whole game.
-    pub fn unreviewable(&self) -> Option<&'static str> {
-        if !self.start().kinds().is_empty() {
-            Some("Engines don't know fairy pieces")
-        } else if self.positions.iter().any(crowded) {
-            Some("Engines can't play with more than 16 pieces a side")
-        } else {
-            None
-        }
+    /// Why it can't judge the whole game.
+    pub fn unreviewable(&self, skill: Skill) -> Option<String> {
+        self.positions.iter().find_map(|p| skill.misses(p)).or_else(|| skill.misses_any(self.start().kinds()))
     }
 
     /// From which position on an engine can follow every move.
-    fn plain_from(&self) -> usize {
+    fn followed_from(&self, skill: Skill) -> usize {
         let illegal = self.moves.iter().rposition(|m| !m.legal).map_or(0, |i| i + 1);
-        let fairy = self.positions.iter().rposition(|p| p.has_fairies() || crowded(p));
-        illegal.max(fairy.map_or(0, |i| (i + 1).min(self.moves.len())))
+        let beyond = self.positions.iter().rposition(|p| skill.misses(p).is_some());
+        illegal.max(beyond.map_or(0, |i| (i + 1).min(self.moves.len())))
+    }
+
+    /// Every position so far, the start first.
+    pub fn positions(&self) -> &[Board] {
+        &self.positions
     }
 
     /// What `by` has taken in this game, most valuable first.
@@ -494,9 +488,9 @@ impl Game {
     }
 
     /// The UCI `position` command. It carries the moves, so engines see repetitions too.
-    pub fn uci_position(&self) -> String {
+    pub fn uci_position(&self, skill: Skill) -> String {
         // No engine follows an illegal move, so it gets the position after the last one.
-        let from = self.plain_from();
+        let from = self.followed_from(skill);
         let mut out = if from == 0 && self.is_standard_start() {
             "position startpos".to_owned()
         } else {
@@ -574,10 +568,6 @@ fn origin(before: &[(Square, Square)], from: Square) -> Square {
 
 fn step(from: Square, to: Square) -> kind::Step {
     (to.file() as i8 - from.file() as i8, to.rank() as i8 - from.rank() as i8)
-}
-
-fn crowded(board: &Board) -> bool {
-    Color::ALL.into_iter().any(|side| board.pieces().filter(|p| p.2 == side).count() > 16)
 }
 
 fn legal_moves(board: &Board) -> Vec<Legal> {

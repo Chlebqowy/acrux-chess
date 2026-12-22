@@ -69,7 +69,7 @@ impl ChessApp {
                     ui.add_space(6.0);
                     review::progress(ui, review);
                 } else {
-                    ui.weak(self.table.game.unreviewable().unwrap_or("Add a UCI engine from a player menu to have the moves rated."));
+                    ui.weak("Add a UCI engine from a player menu to have the moves rated.");
                 }
                 ui.spacing_mut().item_spacing = Vec2::splat(6.0);
                 ui.add_space(4.0);

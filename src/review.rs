@@ -3,8 +3,8 @@
 //! (https://lichess.org/page/accuracy); the verdicts and their limits follow chess.com's
 //! (https://support.chess.com/en/articles/8572705).
 
-use crate::game::{Game, Outcome, Piece, Special};
-use crate::player::engine::{Engine, Found, Line, Score};
+use crate::game::{Game, Outcome, Piece, Skill, Special};
+use crate::player::engine::{Engine, Found, Line, Score, skill};
 use cozy_chess::util::parse_san_move;
 use cozy_chess::{Color, Square};
 use std::collections::HashMap;
@@ -149,6 +149,8 @@ pub struct Review {
     /// The position shown.
     pub ply: usize,
     pub engine: String,
+    /// Whether it sees enough to give exclamation marks. The built-in engine doesn't.
+    keen: bool,
     pub trouble: Option<String>,
     /// How the reviewed game ended, resignation included.
     pub outcome: Option<Outcome>,
@@ -190,6 +192,7 @@ impl Review {
             ply: positions.len() - 1,
             positions,
             engine: engine.name.clone(),
+            keen: skill(&engine.path) != Skill::Any,
             trouble: None,
             outcome: game.outcome(),
             todo,
@@ -247,7 +250,11 @@ impl Review {
                             continue;
                         };
                         let previous = n.checked_sub(2).and_then(|n| self.judged[n].as_ref()).map(|j| j.verdict);
-                        self.judged[n - 1] = Some(judge(&self.positions[n - 1], &self.positions[n], before, after, previous));
+                        let mut judged = judge(&self.positions[n - 1], &self.positions[n], before, after, previous);
+                        if !self.keen && matches!(judged.verdict, Verdict::Brilliant | Verdict::Great) {
+                            judged.verdict = Verdict::Best;
+                        }
+                        self.judged[n - 1] = Some(judged);
                     }
                 }
                 Err(why) => self.trouble = Some(why),
@@ -285,6 +292,7 @@ async fn analyse(
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> anyhow::Result<()> {
     let mut engine = Engine::start(path, None).await?;
+    let keen = skill(path) != Skill::Any;
     // Half the processor at most: a game may be going on beside this.
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
     engine.set("Threads", threads).await?;
@@ -302,6 +310,7 @@ async fn analyse(
         // Both positions again, for longer, before two exclamation marks are given away.
         if let Some((before, was)) = &mut previous
             && opening.is_none()
+            && keen
             && may_be_brilliant(before, &game, was, &eval)
         {
             let name = was.opening;
@@ -311,6 +320,7 @@ async fn analyse(
             let _ = tx.send(Ok((n - 1, was.clone())));
         } else if let Some((before, was)) = &mut previous
             && opening.is_none()
+            && keen
             && is_great(before, &game, was)
         {
             // Great moves hang on the second-best one, which a short look often gets wrong.
@@ -328,7 +338,7 @@ async fn evaluate(engine: &mut Engine, game: &Game, millis: u64) -> anyhow::Resu
     if let Some(outcome) = game.outcome() {
         return Ok(finished(outcome));
     }
-    let lines = engine.analyse(game, millis).await?;
+    let (_, lines) = engine.think(game, millis, &mut |_| {}).await?;
     let best = lines.first().ok_or_else(|| anyhow::anyhow!("The engine gave no evaluation"))?;
     Ok(Eval { chance: chance(best.score), text: best.score.to_string(), opening: None, brilliant: false, lines })
 }
