@@ -149,7 +149,7 @@ impl ChessApp {
         let shown = review.ply;
         let mut open = true;
 
-        side_panel("review").show(ui, |ui| {
+        side_panel("review", ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Game review");
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

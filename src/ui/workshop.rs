@@ -189,7 +189,7 @@ impl ChessApp {
         while let Ok((letter, side, path)) = self.workshop.pictures.1.try_recv() {
             self.workshop.trouble = self.workshop.take_picture(letter, side, &path).err();
         }
-        side_panel("workshop").show(ui, |ui| {
+        side_panel("workshop", ui, |ui| {
             ui.horizontal(|ui| {
                 for (tab, name) in [(Tab::Pieces, "Your pieces"), (Tab::Setups, "Set-ups")] {
                     let mut on = self.workshop.tab == tab;

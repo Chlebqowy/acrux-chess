@@ -46,7 +46,11 @@ impl ChessApp {
                         }
                     });
                     ui.horizontal(|ui| {
-                        self.player_menu(ui, side, &mut seat).labelled_by(label.id);
+                        let menu = ui.scope(|ui| {
+                            ui.set_max_width(138.0);
+                            self.player_menu(ui, side, &mut seat)
+                        });
+                        menu.inner.labelled_by(label.id);
                         if let Seat::Agent { kind, model, .. } = &mut seat {
                             let models = self.table.models(*kind);
                             let shown = model.as_ref().map_or("Default model", |id| {
@@ -140,7 +144,7 @@ impl ChessApp {
         };
         let mut voice = self.table.voice();
         let shown = format!("Voice: {}", name(voice));
-        let menu = ComboBox::from_id_salt(("voice", side as usize)).selected_text(shown);
+        let menu = ComboBox::from_id_salt(("voice", side as usize)).selected_text(shown).width(ui.available_width()).truncate();
         let menu = menu.width(ui.available_width()).truncate().show_ui(ui, |ui| {
                 ui.selectable_value(&mut voice, Voice::Auto, name(Voice::Auto)).on_hover_text(
                     "The opponent's model, or else the first agent installed. In a session of its own, so the \
@@ -175,7 +179,7 @@ impl ChessApp {
             Seat::Agent { kind, .. } => kind.label().to_owned(),
             Seat::Engine { name, .. } => name.clone(),
         };
-        let menu = ComboBox::from_id_salt(("player", side as usize)).selected_text(shown).width(130.0);
+        let menu = ComboBox::from_id_salt(("player", side as usize)).selected_text(shown).width(130.0).truncate();
         let menu = menu.show_ui(ui, |ui| {
             if ui.selectable_label(*seat == Seat::Human, "You").clicked() {
                 *seat = Seat::Human;

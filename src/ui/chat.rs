@@ -8,7 +8,7 @@ use crate::player::Seat;
 use crate::prompt;
 use crate::table::EntryKind;
 use cozy_chess::Color;
-use egui::{Align, Button, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Align, Button, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2};
 
 impl ChessApp {
     pub(super) fn chat(&mut self, ui: &mut Ui) {
@@ -88,7 +88,10 @@ impl ChessApp {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.set_width(ui.available_width() - 6.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(seat.name()).font(look::semibold(12.0)));
+                        ui.scope(|ui| {
+                            ui.set_max_width(ui.available_width() - 70.0);
+                            ui.add(Label::new(RichText::new(seat.name()).font(look::semibold(12.0))).truncate());
+                        });
                         if let Some(about) = about {
                             ui.label(RichText::new(about).small().weak());
                         }
@@ -100,14 +103,12 @@ impl ChessApp {
     }
 
     fn composer(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let send = ui.available_width() - 64.0;
-            let field = ui.add(TextEdit::singleline(&mut self.draft)
-                .hint_text("Message")
-                .margin(Margin::symmetric(10, 7))
-                .desired_width(send));
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+            let send = ui.add_sized([58.0, 32.0], Button::new(RichText::new("Send").color(BLACK)).fill(WHITE)).clicked();
+            let field = TextEdit::singleline(&mut self.draft).hint_text("Message").margin(Margin::symmetric(10, 7));
+            let field = ui.add_sized([ui.available_width(), 32.0], field);
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if (ui.add_sized([58.0, 32.0], Button::new(RichText::new("Send").color(BLACK)).fill(WHITE)).clicked() || entered) && !self.draft.trim().is_empty() {
+            if (send || entered) && !self.draft.trim().is_empty() {
                 self.table.send_chat(&std::mem::take(&mut self.draft));
                 field.request_focus();
                 ui.ctx().request_repaint();

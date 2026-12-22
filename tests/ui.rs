@@ -655,3 +655,40 @@ fn changes_voices_in_the_menu() {
     shot(&mut h, "voices-blend");
     assert!(h.query_by_label("Read comments aloud").is_some());
 }
+
+/// Whatever is in it, the sidebar stays where it is and shows all of its rows.
+#[test]
+fn the_sidebar_never_shifts() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let engine = |name: &str| Seat::Engine { name: name.into(), path: "/nonexistent".into(), millis: 1000, elo: Some(1500) };
+    let long = "Stockfish 17.1 (x86-64-avx512, development build)";
+    let agent = Seat::Agent { kind: BackendKind::Local, model: Some("a-model-with-quite-a-long-name-2026-12-22".into()), effort: Some("xhigh".into()) };
+    for (n, (white, black)) in
+        [(Seat::Human, Seat::Human), (engine(long), agent.clone()), (Seat::Human, engine(long)), (agent.clone(), Seat::Human)].into_iter().enumerate()
+    {
+        let mut h = window(white, black);
+        // Nobody's account is asked.
+        h.state_mut().as_mut().unwrap().table.fallback = Some(BackendKind::Local);
+        for step in 0..3 {
+            if step == 1 {
+                let ctx = h.ctx.clone();
+                let app = h.state_mut().as_mut().unwrap();
+                app.set_speech(&ctx, true);
+                app.table.send_chat(&"averyveryverylongwordwithoutanyspace".repeat(6));
+            }
+            if step == 2 {
+                set_position(&mut h, "rnbq1bnr/pppppppp/8/8/8/8/N7/k6K w - - 0 1");
+                h.state_mut().as_mut().unwrap().table.paused = false;
+            }
+            h.run_steps(6);
+            shot(&mut h, &format!("sidebar-{n}-{step}"));
+            let left = h.get_by_label("White to move").rect().left();
+            assert!((left - 686.0).abs() < 1.0, "{n}/{step}: {left}");
+            let nodes = h.query_all_by(|_| true).filter(|n| matches!(n.accesskit_node().role(), Role::Button | Role::ComboBox | Role::CheckBox | Role::SpinButton | Role::TextInput | Role::MultilineTextInput));
+            for node in nodes.filter(|n| n.rect().left() > 680.0) {
+                assert!(node.rect().right() <= 1061.0, "{n}/{step}: {:?} {:?}", node.accesskit_node().label(), node.rect());
+            }
+        }
+    }
+}

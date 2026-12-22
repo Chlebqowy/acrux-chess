@@ -381,9 +381,14 @@ fn backdrop() -> egui::Frame {
     egui::Frame::new().fill(look::PANEL).inner_margin(egui::Margin::same(8))
 }
 
-fn side_panel(id: &'static str) -> Panel {
+/// Its contents can't move it: a row that is too wide would otherwise push everything to the left.
+fn side_panel(id: &'static str, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     let frame = egui::Frame::new().fill(look::PANEL).inner_margin(egui::Margin::same(14));
-    Panel::right(id).exact_size(400.0).resizable(false).show_separator_line(false).frame(frame)
+    Panel::right(id).exact_size(400.0).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+        let space = ui.max_rect();
+        contents(&mut ui.new_child(egui::UiBuilder::new().max_rect(space)));
+        ui.expand_to_include_rect(space);
+    });
 }
 
 fn engine_seat(found: &engine::Found) -> Seat {
@@ -427,7 +432,7 @@ impl ChessApp {
             return;
         }
 
-        side_panel("side").show(ui, |ui| {
+        side_panel("side", ui, |ui| {
             self.status(ui);
             let near = if self.board.flipped { Color::Black } else { Color::White };
             self.seat_card(ui, !near);
