@@ -1,0 +1,17 @@
+//! Acrux Chess: people, coding agents and UCI engines at one chess board.
+//!
+//! * [`game`]: the rules. Every move goes through `Game::play`.
+//! * [`prompt`]: what agents are told, and how their answers are read.
+//! * [`player`]: the workers behind agents (Acrux's backends) and engines (UCI).
+//! * [`review`]: an engine's judgement of a game's moves.
+//! * [`speech`]: reads comments aloud, with Kokoro.
+//! * [`table`]: the referee between them.
+//! * [`ui`]: the window.
+
+pub mod game;
+pub mod player;
+pub mod prompt;
+pub mod review;
+pub mod speech;
+pub mod table;
+pub mod ui;

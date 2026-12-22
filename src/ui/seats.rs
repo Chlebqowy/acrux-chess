@@ -1,0 +1,218 @@
+//! Who plays each side, and their settings.
+
+use super::board::DARK;
+use super::look::{self, OUTLINE, WHITE};
+use super::art::{paint_piece, paint_player};
+use super::{ChessApp, engine_seat};
+use crate::game::{Game, color_name, piece_name};
+use crate::player::Seat;
+use crate::table::Voice;
+use cozy_chess::Color;
+use egui::{
+    Align, Align2, Color32, ComboBox, DragValue, Layout, Rect, RichText, Role, Sense, Spinner, Stroke, TextStyle, Ui,
+    UiBuilder, Vec2, WidgetInfo, vec2,
+};
+
+/// What an engine starts at when its strength is limited.
+const ELO: u32 = 1600;
+
+impl ChessApp {
+    pub(super) fn seat_card(&mut self, ui: &mut Ui, side: Color) {
+        let old = self.table.seat(side).clone();
+        let mut seat = old.clone();
+        let turn = self.table.game.turn() == side && self.table.game.outcome().is_none();
+        let edge = if turn { WHITE } else { Color32::TRANSPARENT };
+        look::card().stroke(Stroke::new(1.5, edge)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                avatar(ui, &seat, side, 44.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+                    let mut head = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
+                    let label = head.label(RichText::new(color_name(side)).small().weak());
+                    material(&mut head, &self.table.game, side);
+                    head.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.table.busy() == Some(side) {
+                            ui.add(Spinner::new().size(12.0).color(WHITE));
+                        }
+                        let eval = &self.table.live(side).eval;
+                        if matches!(seat, Seat::Engine { .. }) && !eval.is_empty() {
+                            ui.label(RichText::new(eval).small().weak());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        self.player_menu(ui, side, &mut seat).labelled_by(label.id);
+                        if let Seat::Agent { kind, model } = &mut seat {
+                            let models = self.table.models(*kind);
+                            let shown = model.as_ref().map_or("Default model", |id| {
+                                models.iter().find(|m| m.id == *id).map_or(id.as_str(), |m| m.name.as_str())
+                            });
+                            let menu = ComboBox::from_id_salt(("model", side as usize)).selected_text(shown);
+                            let menu = menu.width(ui.available_width()).truncate().show_ui(ui, |ui| {
+                                ui.selectable_value(model, None, "Default model");
+                                for m in models {
+                                    ui.selectable_value(model, Some(m.id.clone()), &m.name).on_hover_text(&m.description);
+                                }
+                            });
+                            menu.response.on_hover_text("Model");
+                        } else if matches!(seat, Seat::Engine { .. }) {
+                            self.voice_menu(ui, side);
+                        }
+                    });
+                });
+            });
+            if let Seat::Engine { millis, elo, .. } = &mut seat {
+                ui.horizontal(|ui| {
+                    let mut seconds = *millis as f64 / 1000.0;
+                    ui.weak("Think");
+                    let drag = DragValue::new(&mut seconds).range(0.05..=60.0).speed(0.05).max_decimals(2).suffix(" s");
+                    if ui.add(drag).changed() {
+                        *millis = (seconds * 1000.0).round() as u64;
+                    }
+                    let mut limited = elo.is_some();
+                    if ui.checkbox(&mut limited, "Limit strength").changed() {
+                        *elo = limited.then_some(ELO);
+                    }
+                    if let Some(elo) = elo {
+                        ui.add(DragValue::new(elo).range(500..=3500).speed(5).suffix(" Elo"));
+                    }
+                });
+            }
+        });
+        if seat != old {
+            self.seat_player(side, seat);
+        }
+    }
+
+    /// Which model speaks for the engine.
+    fn voice_menu(&mut self, ui: &mut Ui, side: Color) {
+        let name = |voice| match voice {
+            Voice::Auto => "Automatic",
+            Voice::Agent(kind) => kind.label(),
+            Voice::Off => "Nobody",
+        };
+        let mut voice = self.table.voice();
+        let shown = format!("Voice: {}", name(voice));
+        let menu = ComboBox::from_id_salt(("voice", side as usize)).selected_text(shown);
+        let menu = menu.width(ui.available_width()).truncate().show_ui(ui, |ui| {
+                ui.selectable_value(&mut voice, Voice::Auto, name(Voice::Auto)).on_hover_text(
+                    "The opponent's model, or else the first agent installed. In a session of its own, so the \
+                     opponent doesn't learn the engine's plan",
+                );
+                for (kind, installed) in &self.agents {
+                    if *installed {
+                        ui.selectable_value(&mut voice, Voice::Agent(*kind), kind.label());
+                    }
+                }
+                ui.selectable_value(&mut voice, Voice::Off, name(Voice::Off));
+            });
+        menu.response.on_hover_text("The model that speaks for the engine");
+        self.table.set_voice(voice);
+    }
+
+    /// Two machines start only when told to, since agents cost usage. Once they play, another model
+    /// or thinking time doesn't stop them.
+    pub(super) fn seat_player(&mut self, side: Color, seat: Seat) {
+        let had_human = self.table.has_human();
+        self.table.set_seat(side, seat);
+        if self.table.has_human() {
+            self.table.paused = false;
+        } else if had_human {
+            self.table.paused = true;
+        }
+    }
+
+    fn player_menu(&self, ui: &mut Ui, side: Color, seat: &mut Seat) -> egui::Response {
+        let shown = match &*seat {
+            Seat::Human => "You".to_owned(),
+            Seat::Agent { kind, .. } => kind.label().to_owned(),
+            Seat::Engine { name, .. } => name.clone(),
+        };
+        let menu = ComboBox::from_id_salt(("player", side as usize)).selected_text(shown).width(130.0);
+        let menu = menu.show_ui(ui, |ui| {
+            if ui.selectable_label(*seat == Seat::Human, "You").clicked() {
+                *seat = Seat::Human;
+            }
+            ui.separator();
+            ui.weak("Agents");
+            for (kind, installed) in &self.agents {
+                let on = matches!(&*seat, Seat::Agent { kind: k, .. } if k == kind);
+                let row = ui.add_enabled(*installed, egui::Button::selectable(on, kind.label()));
+                if row.on_disabled_hover_text("Not installed").clicked() && !on {
+                    *seat = Seat::Agent { kind: *kind, model: None };
+                }
+            }
+            ui.separator();
+            ui.weak("Engines");
+            for found in &self.engines {
+                let on = matches!(&*seat, Seat::Engine { path, .. } if *path == found.path);
+                if ui.selectable_label(on, &found.name).clicked() && !on {
+                    *seat = engine_seat(found);
+                }
+            }
+            if ui.button("Add a UCI engine…").clicked() {
+                let (tx, ctx) = (self.picked.0.clone(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    if let Some(path) = rfd::FileDialog::new().set_title("Choose a UCI engine").pick_file() {
+                        let _ = tx.send((side, path));
+                        ctx.request_repaint();
+                    }
+                });
+                ui.close();
+            }
+        });
+        menu.response
+    }
+}
+
+/// The player's icon, with a dot in the colour of its pieces.
+pub(super) fn avatar(ui: &mut Ui, seat: &Seat, side: Color, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_player(ui.painter(), rect, seat);
+    let radius = size * 0.15;
+    let dot = rect.right_bottom() - Vec2::splat(radius * 0.7);
+    let fill = if side == Color::White { WHITE } else { OUTLINE };
+    ui.painter().circle(dot, radius, fill, Stroke::new(size * 0.05, if side == Color::White { OUTLINE } else { WHITE }));
+}
+
+/// The pieces `side` has taken and its lead in points.
+fn material(ui: &mut Ui, game: &Game, side: Color) {
+    const SIZE: f32 = 16.0;
+    let (taken, lead) = (game.taken(side), game.lead(side));
+    let (row, response) = ui.allocate_exact_size(vec2(190.0, SIZE), Sense::hover());
+    let text = describe(side, &taken, lead);
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+
+    // Equal pieces overlap, so that all fifteen fit.
+    let mut x = 3.0;
+    let mut spots = Vec::new();
+    for (i, piece) in taken.iter().enumerate() {
+        if i > 0 {
+            x += if taken[i - 1] == *piece { SIZE * 0.55 } else { SIZE * 0.95 };
+        }
+        spots.push((x, *piece));
+    }
+    let mut end = row.left();
+    if !taken.is_empty() {
+        // On a board square's colour, both kinds of pieces show up.
+        let back = Rect::from_min_size(row.min, vec2(x + SIZE + 3.0, SIZE));
+        ui.painter().rect_filled(back, 4.0, DARK);
+        end = back.right() + 6.0;
+        for (x, piece) in spots {
+            paint_piece(ui.painter(), Rect::from_min_size(row.min + vec2(x, 0.0), Vec2::splat(SIZE)), piece, !side);
+        }
+    }
+    if lead > 0 {
+        let font = TextStyle::Small.resolve(ui.style());
+        let color = ui.visuals().strong_text_color();
+        ui.painter().text(egui::pos2(end, row.center().y), Align2::LEFT_CENTER, format!("+{lead}"), font, color);
+    }
+}
+
+fn describe(side: Color, taken: &[cozy_chess::Piece], lead: i32) -> String {
+    let list: Vec<_> = taken.iter().map(|p| piece_name(*p)).collect();
+    let list = if list.is_empty() { "nothing".to_owned() } else { list.join(", ") };
+    let ahead = if lead > 0 { format!("; ahead by {lead}") } else { String::new() };
+    format!("{} has taken: {list}{ahead}", color_name(side))
+}

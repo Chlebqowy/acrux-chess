@@ -1,0 +1,660 @@
+//! The referee: owns the game, asks whoever is to move, checks the answer and carries the chat.
+
+use crate::game::{Game, Outcome, color_name};
+use crate::player::engine::Line;
+use crate::player::{Ask, Report, Reporter, Say, Seat, Worker, agent};
+use crate::prompt::{self, ChatLine};
+use acrux::orbit::acp::ModelOption;
+use acrux::orbit::backend::BackendKind;
+use cozy_chess::{Color, Square};
+use std::collections::HashMap;
+use std::sync::{Arc, mpsc};
+
+/// How many answers an agent gets to find a legal move before the game stops for the user.
+const TRIES: u32 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A chat message, or an agent's comment on its move.
+    Said,
+    /// Something the referee noticed: an illegal move, a tool call.
+    Note,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Rises with every entry, also with those filed further up.
+    pub id: u64,
+    pub from: Color,
+    pub kind: EntryKind,
+    pub text: String,
+    /// The move it is about: its number in half-moves, from 1.
+    pub about: Option<usize>,
+    /// Its ideas on the board, checked against the position after that move.
+    pub arrows: Vec<Arrow>,
+    /// `false` for a person's message until the agent has reacted to it.
+    answered: bool,
+}
+
+/// An idea to draw on the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrow {
+    /// Whose piece it is.
+    pub side: Color,
+    /// What a player expects from its opponent, not its own plan.
+    pub reply: bool,
+    pub from: Square,
+    pub to: Square,
+}
+
+/// Which model speaks for the engines in a game without a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Voice {
+    /// The model it plays against, in a session of its own; without one, the first that is installed.
+    #[default]
+    Auto,
+    Agent(BackendKind),
+    Off,
+}
+
+/// A comment on an engine's move that is being written.
+struct Comment {
+    id: u64,
+    side: Color,
+    /// `None` for an answer in the chat between moves.
+    ply: Option<usize>,
+    /// How many of the person's messages it answers.
+    messages: usize,
+    text: String,
+}
+
+/// What a player shows while it thinks.
+#[derive(Debug, Clone, Default)]
+pub struct Live {
+    pub text: String,
+    pub thought: String,
+    pub eval: String,
+}
+
+struct Pending {
+    id: u64,
+    side: Color,
+    /// `None` for a chat answer, else how many tries at a move this is.
+    tries: Option<u32>,
+    /// How many of the person's messages the agent was shown.
+    messages: usize,
+    /// The first comment, kept if that try's move was illegal.
+    said: String,
+}
+
+pub struct Table {
+    pub game: Game,
+    seats: [Seat; 2],
+    workers: [Option<Worker>; 2],
+    pending: Option<Pending>,
+    next_id: u64,
+    pub paused: bool,
+    /// Illegal moves are played too. See [`Table::checked`].
+    unchecked: bool,
+    /// Without a person, every move waits for [`Table::advance`].
+    pub stepping: bool,
+    /// The next move was asked for.
+    step: bool,
+    /// Set from outside while the players are being read aloud: machines don't run ahead of that.
+    pub hold: bool,
+    /// The model that speaks for engines if there is no agent at the board.
+    pub fallback: Option<BackendKind>,
+    voice: Voice,
+    voices: [Option<Worker>; 2],
+    comment: Option<Comment>,
+    /// The line behind the engine's latest move.
+    plan: Option<Line>,
+    /// Why play stopped; [`Table::retry`] goes on.
+    trouble: Option<String>,
+    log: Vec<Entry>,
+    live: [Live; 2],
+    models: HashMap<BackendKind, Vec<ModelOption>>,
+    reporter: Reporter,
+    reports: mpsc::Receiver<Report>,
+    rt: tokio::runtime::Runtime,
+}
+
+impl Table {
+    pub fn new(white: Seat, black: Seat, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let (tx, reports) = mpsc::channel();
+        Ok(Self {
+            game: Game::default(),
+            seats: [white, black],
+            workers: [None, None],
+            pending: None,
+            next_id: 1,
+            paused: false,
+            unchecked: false,
+            stepping: true,
+            step: false,
+            hold: false,
+            fallback: None,
+            voice: Voice::default(),
+            voices: [None, None],
+            comment: None,
+            plan: None,
+            trouble: None,
+            log: Vec::new(),
+            live: Default::default(),
+            models: agent::KINDS.into_iter().map(|kind| (kind, agent::known_models(kind))).collect(),
+            reporter: Reporter { tx, wake },
+            reports,
+            rt,
+        })
+    }
+
+    /// Asks Codex for its models in the background.
+    pub fn load_models(&self) {
+        if agent::installed(BackendKind::Codex) {
+            self.rt.spawn(agent::report_codex_models(self.reporter.clone()));
+        }
+    }
+
+    pub fn runtime(&self) -> &tokio::runtime::Handle {
+        self.rt.handle()
+    }
+
+    pub fn seat(&self, side: Color) -> &Seat {
+        &self.seats[side as usize]
+    }
+
+    pub fn live(&self, side: Color) -> &Live {
+        &self.live[side as usize]
+    }
+
+    pub fn log(&self) -> &[Entry] {
+        &self.log
+    }
+
+    pub fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
+    pub fn models(&self, kind: BackendKind) -> &[ModelOption] {
+        self.models.get(&kind).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whose answer is awaited.
+    pub fn busy(&self) -> Option<Color> {
+        self.pending.as_ref().map(|p| p.side)
+    }
+
+    /// The agent, or engine with a voice, that a person at the table can chat with.
+    pub fn chat_partner(&self) -> Option<Color> {
+        Color::ALL.into_iter().find(|side| {
+            *self.seat(!*side) == Seat::Human
+                && (matches!(self.seat(*side), Seat::Agent { .. }) || self.speaker(*side).is_some())
+        })
+    }
+
+    pub fn human_to_move(&self) -> bool {
+        *self.seat(self.game.turn()) == Seat::Human && self.game.outcome().is_none()
+    }
+
+    pub fn has_human(&self) -> bool {
+        self.seats.contains(&Seat::Human)
+    }
+
+    /// A game without a person is waiting for [`Table::advance`].
+    pub fn waiting(&self) -> bool {
+        !self.has_human()
+            && self.game.outcome().is_none()
+            && self.pending.is_none()
+            && self.trouble.is_none()
+            && (self.paused || (self.stepping && !self.step))
+    }
+
+    /// Lets the machines play: one move when stepping, else on and on.
+    pub fn advance(&mut self) {
+        self.paused = false;
+        self.step = true;
+    }
+
+    pub fn voice(&self) -> Voice {
+        self.voice
+    }
+
+    pub fn set_voice(&mut self, voice: Voice) {
+        if self.voice != voice {
+            self.voice = voice;
+            self.voices = [None, None];
+            self.comment = None;
+        }
+    }
+
+    /// Who speaks for `side`, if it is an engine.
+    pub fn speaker(&self, side: Color) -> Option<Seat> {
+        if !matches!(self.seat(side), Seat::Engine { .. }) {
+            return None;
+        }
+        match self.voice {
+            Voice::Off => None,
+            Voice::Agent(kind) => Some(Seat::Agent { kind, model: None }),
+            Voice::Auto => match self.seat(!side) {
+                agent @ Seat::Agent { .. } => Some(agent.clone()),
+                _ => self.fallback.map(|kind| Seat::Agent { kind, model: None }),
+            },
+        }
+    }
+
+    /// The comment being written on an engine's move: whose, and its text so far.
+    pub fn commenting(&self) -> Option<(Color, &str)> {
+        self.comment.as_ref().map(|c| (c.side, c.text.as_str()))
+    }
+
+    /// Whether moves have to be legal. A person's game is always checked.
+    pub fn checked(&self) -> bool {
+        !self.unchecked || self.has_human()
+    }
+
+    pub fn set_unchecked(&mut self, unchecked: bool) {
+        if self.unchecked != unchecked {
+            self.unchecked = unchecked;
+            // The players were told the other rule.
+            self.stop();
+            self.workers = [None, None];
+        }
+    }
+
+    /// Puts another player on `side`, who takes over the game as it stands.
+    pub fn set_seat(&mut self, side: Color, seat: Seat) {
+        if *self.seat(side) == seat {
+            return;
+        }
+        // The chat belongs to the two who were in it, and may hold plans that the next one shouldn't
+        // read. An engine with other settings is still the same one.
+        let same = matches!((self.seat(side), &seat), (Seat::Engine { path: a, .. }, Seat::Engine { path: b, .. }) if a == b);
+        if !same {
+            self.log.clear();
+        }
+        self.stop();
+        self.workers = [None, None];
+        self.voices = [None, None];
+        self.live = Default::default();
+        self.seats[side as usize] = seat;
+    }
+
+    pub fn new_game(&mut self, game: Game) {
+        self.stop();
+        // Fresh sessions: agents shouldn't remember the last game.
+        self.workers = [None, None];
+        self.voices = [None, None];
+        self.live = Default::default();
+        self.log.clear();
+        self.paused = false;
+        self.game = game;
+    }
+
+    /// Drops the awaited answer, and with it the player that was working on it.
+    fn stop(&mut self) {
+        self.trouble = None;
+        self.step = false;
+        self.plan = None;
+        if let Some(comment) = self.comment.take() {
+            self.voices[comment.side as usize] = None;
+        }
+        if let Some(pending) = self.pending.take() {
+            self.workers[pending.side as usize] = None;
+            self.live[pending.side as usize] = Live::default();
+        }
+    }
+
+    pub fn play_human(&mut self, mv: &str) -> Result<(), String> {
+        if !self.human_to_move() {
+            return Err("It isn't your move".into());
+        }
+        self.game.play(mv).map(|_| ())
+    }
+
+    pub fn resign_human(&mut self) {
+        let side = if *self.seat(self.game.turn()) == Seat::Human { self.game.turn() } else { !self.game.turn() };
+        if *self.seat(side) == Seat::Human {
+            self.stop();
+            self.game.resign(side);
+        }
+    }
+
+    /// Takes back the last move; against a machine, back to the person's own turn.
+    pub fn undo(&mut self) {
+        self.stop();
+        // What was said about moves taken back stays readable, but isn't about the next ones.
+        let left = self.game.moves().len().saturating_sub(1);
+        self.log.iter_mut().filter(|e| e.about.is_some_and(|n| n > left)).for_each(|e| e.arrows.clear());
+        let resigned = matches!(self.game.outcome(), Some(Outcome::Resignation { .. }));
+        if !self.game.undo() || resigned {
+            self.paused |= resigned && !self.has_human();
+            return;
+        }
+        if !self.has_human() {
+            self.paused = true;
+        } else if !self.human_to_move() {
+            self.game.undo();
+        }
+    }
+
+    pub fn retry(&mut self) {
+        self.trouble = None;
+    }
+
+    pub fn send_chat(&mut self, text: &str) {
+        let text = text.trim();
+        if let Some(agent) = self.chat_partner()
+            && !text.is_empty()
+        {
+            let id = self.new_id();
+            let entry = Entry { id, from: !agent, kind: EntryKind::Said, text: text.into(), about: None, arrows: Vec::new(), answered: false };
+            self.log.push(entry);
+        }
+    }
+
+    fn unanswered(&self) -> Vec<String> {
+        self.log.iter().filter(|e| !e.answered).map(|e| e.text.clone()).collect()
+    }
+
+    fn note(&mut self, from: Color, kind: EntryKind, text: String) {
+        let id = self.new_id();
+        self.log.push(Entry { id, from, kind, text, about: None, arrows: Vec::new(), answered: true });
+    }
+
+    fn new_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    /// Takes in what the players reported and asks the next one. Call it every frame.
+    pub fn tick(&mut self) {
+        while let Ok(report) = self.reports.try_recv() {
+            match report {
+                Report::Models(kind, models) => {
+                    self.models.insert(kind, models);
+                }
+                // Anything else is from a player that was stopped.
+                Report::Say { id, say } if self.comment.as_ref().is_some_and(|c| c.id == id) => self.hear_comment(say),
+                Report::Say { id, say } if self.pending.as_ref().is_some_and(|p| p.id == id) => self.hear(say),
+                Report::Say { .. } => {}
+            }
+        }
+        if self.pending.is_some() || self.trouble.is_some() {
+            return;
+        }
+        let side = self.game.turn();
+        // An engine's next move waits for the comment on its last one, or they would pile up.
+        let behind = self.comment.as_ref().is_some_and(|c| c.side == side);
+        let moves = self.game.outcome().is_none()
+            && !self.paused
+            && *self.seat(side) != Seat::Human
+            && (self.has_human() || ((!self.stepping || self.step) && !behind && !self.hold));
+        if let Some(engine) = self.chat_partner().filter(|c| matches!(self.seat(*c), Seat::Engine { .. }))
+            && !moves
+            && self.comment.is_none()
+            && !self.unanswered().is_empty()
+        {
+            self.request_comment(engine, false);
+        }
+        // Messages go along with a move request if one is due anyway.
+        if let Some(agent) = self.chat_partner().filter(|c| matches!(self.seat(*c), Seat::Agent { .. }))
+            && !(moves && side == agent)
+        {
+            let messages = self.unanswered();
+            if !messages.is_empty() {
+                let prompt = prompt::chat_request(&self.game, agent, &messages);
+                self.ask(agent, None, messages.len(), String::new(), prompt);
+            }
+        } else if moves {
+            // An engine can't answer them; its voice does.
+            let agent = matches!(self.seat(side), Seat::Agent { .. });
+            let messages = if agent { self.unanswered() } else { Vec::new() };
+            let prompt = prompt::move_request(&self.game, side, self.checked(), !self.has_human(), &messages);
+            self.ask(side, Some(1), messages.len(), String::new(), prompt);
+        }
+    }
+
+    /// What `side` may know of the log. An agent playing a machine only ever sees its own comments,
+    /// never the other one's plans.
+    fn chat_for(&self, side: Color) -> Vec<ChatLine> {
+        self.log
+            .iter()
+            .filter(|e| e.kind == EntryKind::Said && e.answered)
+            .filter(|e| e.from == side || *self.seat(e.from) == Seat::Human)
+            .map(|e| ChatLine { from_human: e.from != side, text: e.text.clone() })
+            .collect()
+    }
+
+    fn ask(&mut self, side: Color, tries: Option<u32>, messages: usize, said: String, prompt: String) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let chat = self.chat_for(side);
+        let briefing = prompt::briefing(side, &self.seat(!side).described(), self.chat_partner().is_some(), self.checked(), &chat);
+        let ask = Ask { id, briefing, prompt, position: self.game.uci_position() };
+
+        self.live[side as usize] = Live::default();
+        if self.workers[side as usize].is_none() {
+            self.workers[side as usize] = Worker::spawn(&self.rt, &self.seats[side as usize], self.reporter.clone());
+        }
+        if self.workers[side as usize].as_ref().is_some_and(|w| w.ask(ask)) {
+            self.pending = Some(Pending { id, side, tries, messages, said });
+        } else {
+            self.workers[side as usize] = None;
+            self.trouble = Some(format!("{} stopped", color_name(side)));
+        }
+    }
+
+    fn hear(&mut self, say: Say) {
+        let Some(side) = self.busy() else { return };
+        let live = &mut self.live[side as usize];
+        match say {
+            Say::Text(chunk) => live.text.push_str(&chunk),
+            Say::Thought(chunk) => live.thought.push_str(&chunk),
+            Say::Eval(eval) => live.eval = eval,
+            Say::Plan(plan) => self.plan = Some(plan),
+            Say::Tool(what) => {
+                let what: String = what.chars().take(200).collect();
+                self.note(side, EntryKind::Note, format!("Tool call: {what}"));
+            }
+            Say::Failed(why) => {
+                self.pending = None;
+                self.trouble = Some(format!("{}: {why}", self.seat(side).name()));
+            }
+            Say::Done(text) => self.answer(&text),
+        }
+    }
+
+    fn answer(&mut self, text: &str) {
+        let Some(Pending { side, tries, messages, mut said, .. }) = self.pending.take() else { return };
+        self.live[side as usize].text.clear();
+        self.live[side as usize].thought.clear();
+
+        let (mut arrows, mut replies) = (Vec::new(), Vec::new());
+        let mv = if matches!(self.seat(side), Seat::Agent { .. }) {
+            let answer = prompt::read_answer(text);
+            (arrows, replies) = (answer.arrows, answer.replies);
+            if said.is_empty() {
+                said = answer.said;
+            }
+            answer.mv
+        } else {
+            Some(text.to_owned())
+        };
+        let Some(tries) = tries else {
+            self.settle(side, messages, said, Vec::new());
+            return;
+        };
+        let refusal = match mv {
+            Some(mv) if mv.eq_ignore_ascii_case("resign") => {
+                self.game.resign(side);
+                None
+            }
+            Some(mv) if self.checked() => self.game.play(&mv).err(),
+            Some(mv) => match self.game.play_unchecked(&mv) {
+                Ok(None) => None,
+                Ok(Some(why)) => {
+                    self.note(side, EntryKind::Note, format!("Played anyway: {why}"));
+                    None
+                }
+                Err(why) => Some(why),
+            },
+            None => Some("Your answer had no line of the form MOVE: <move>".into()),
+        };
+        let Some(why) = refusal else {
+            self.step = false;
+            let arrows = self.sensible(side, self.game.moves().len(), &arrows, &replies);
+            self.settle(side, messages, said, arrows);
+            if matches!(self.seat(side), Seat::Engine { .. }) {
+                self.request_comment(side, true);
+            }
+            return;
+        };
+        self.note(side, EntryKind::Note, format!("Not played: {why}"));
+        if !matches!(self.seat(side), Seat::Agent { .. }) || tries >= TRIES {
+            let count = if tries == 1 { "a legal move".into() } else { format!("a legal move in {tries} tries") };
+            self.trouble = Some(format!("{} didn't give {count}", self.seat(side).name()));
+            return;
+        }
+        let prompt = prompt::rejection(&self.game, self.checked(), &why);
+        self.ask(side, Some(tries + 1), messages, said, prompt);
+    }
+
+    /// The agent has dealt with the messages it was shown.
+    fn settle(&mut self, side: Color, messages: usize, said: String, arrows: Vec<Arrow>) {
+        self.mark_answered(messages);
+        if !said.is_empty() {
+            self.note(side, EntryKind::Said, said);
+            let ply = self.game.moves().len();
+            if let Some(entry) = self.log.last_mut()
+                && self.game.moves().last().is_some_and(|m| m.by == side)
+            {
+                entry.about = Some(ply);
+                entry.arrows = arrows;
+            }
+        }
+    }
+
+    /// Has a model speak for `side`'s engine: about the move it just made, or (`moved` is `false`)
+    /// only to answer the person. The game doesn't wait for it.
+    fn request_comment(&mut self, side: Color, moved: bool) {
+        let plan = self.plan.take();
+        let Some(speaker) = self.speaker(side) else { return };
+        let person = self.has_human();
+        // A person may move faster than the voice writes. Then it skips a move.
+        if self.comment.is_some() {
+            return;
+        }
+        let ply = self.game.moves().len();
+        let name = self.seat(side).name();
+        let chat = self.chat_for(side);
+        let messages = self.unanswered();
+        let (briefing, prompt) = if !person {
+            let line = plan.as_ref().map(|p| self.game.after(ply - 1).line(&p.moves, 5).1).unwrap_or_default();
+            let score = plan.map(|p| p.score.to_string());
+            (
+                prompt::voice_briefing(&name, side, &self.seat(!side).described()),
+                prompt::voice_request(&self.game, score.as_deref(), &line),
+            )
+        } else if moved {
+            (prompt::voice_chat_briefing(&name, side, &chat), prompt::voice_chat_request(&self.game, &messages))
+        } else {
+            (prompt::voice_chat_briefing(&name, side, &chat), prompt::chat_request(&self.game, side, &messages))
+        };
+        let id = self.new_id();
+        let ask = Ask { id, briefing, prompt, position: String::new() };
+        // Never the player's own session: it would learn the plan.
+        let slot = &mut self.voices[side as usize];
+        if slot.is_none() {
+            *slot = Worker::spawn(&self.rt, &speaker, self.reporter.clone());
+        }
+        if slot.as_ref().is_some_and(|w| w.ask(ask)) {
+            let ply = moved.then_some(ply);
+            self.comment = Some(Comment { id, side, ply, messages: messages.len(), text: String::new() });
+        }
+    }
+
+    fn hear_comment(&mut self, say: Say) {
+        match say {
+            Say::Text(chunk) => {
+                if let Some(comment) = &mut self.comment {
+                    comment.text.push_str(&chunk);
+                }
+            }
+            Say::Done(text) => {
+                let Some(Comment { side, ply, messages, .. }) = self.comment.take() else { return };
+                self.mark_answered(messages);
+                let answer = prompt::read_answer(&text);
+                let arrows = ply.map_or(Vec::new(), |ply| self.sensible(side, ply, &answer.arrows, &answer.replies));
+                let text = answer.said;
+                // In a game between machines the answer to the move may be there already.
+                let later = |e: &Entry| e.about.is_some_and(|n| ply.is_some_and(|ply| n > ply));
+                let at = self.log.iter().position(later).unwrap_or(self.log.len());
+                let id = self.new_id();
+                self.log.insert(at, Entry { id, from: side, kind: EntryKind::Said, text, about: ply, arrows, answered: true });
+            }
+            Say::Failed(why) => {
+                let Some(side) = self.comment.as_ref().map(|c| c.side) else { return };
+                // The game is fine without it.
+                self.set_voice(Voice::Off);
+                self.log.iter_mut().for_each(|e| e.answered = true);
+                self.note(side, EntryKind::Note, format!("Comments are off: {why}"));
+            }
+            Say::Thought(_) | Say::Tool(_) | Say::Eval(_) | Say::Plan(_) => {}
+        }
+    }
+
+    /// Without a person to be helped by them: at most two arrows for `side`'s plans and two for the
+    /// replies it expects, as far as the pieces could follow them.
+    fn sensible(&self, side: Color, ply: usize, own: &[(Square, Square)], replies: &[(Square, Square)]) -> Vec<Arrow> {
+        let mut out = Vec::new();
+        if self.has_human() || ply > self.game.moves().len() {
+            return out;
+        }
+        let game = self.game.after(ply);
+        for (mover, reply, wanted) in [(side, false, own), (!side, true, replies)] {
+            let mut kept: Vec<(Square, Square)> = Vec::new();
+            for (from, to) in wanted {
+                if kept.len() < 2 && !kept.contains(&(*from, *to)) && game.reaches(mover, &kept, *from, *to) {
+                    kept.push((*from, *to));
+                }
+            }
+            out.extend(kept.into_iter().map(|(from, to)| Arrow { side: mover, reply, from, to }));
+        }
+        out
+    }
+
+    /// The arrows to draw at a point of the game, and whether they are fresh: those of the last move,
+    /// and before them the plans of the move it answered, as far as the piece is still there.
+    pub fn ideas(&self, ply: usize) -> Vec<(Arrow, bool)> {
+        let mut out = Vec::new();
+        for (about, fresh) in [(ply.wrapping_sub(1), false), (ply, true)] {
+            let Some(entry) = self.log.iter().rev().find(|e| e.about == Some(about) && !e.arrows.is_empty()) else { continue };
+            let now = self.game.after(ply);
+            let mut before = Vec::new();
+            for arrow in &entry.arrows {
+                // The reply has been played by now, this one or another.
+                if fresh || (!arrow.reply && now.reaches(arrow.side, &before, arrow.from, arrow.to)) {
+                    out.push((*arrow, fresh));
+                }
+                before.push((arrow.from, arrow.to));
+            }
+        }
+        out
+    }
+
+    fn mark_answered(&mut self, messages: usize) {
+        self.log.iter_mut().filter(|e| !e.answered).take(messages).for_each(|e| e.answered = true);
+    }
+
+    pub fn pgn(&self) -> String {
+        let name = |side| match self.seat(side) {
+            Seat::Human => "Human".to_owned(),
+            seat => seat.name(),
+        };
+        self.game.pgn(&name(Color::White), &name(Color::Black))
+    }
+}
+
+#[cfg(test)]
+mod tests;

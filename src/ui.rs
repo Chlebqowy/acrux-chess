@@ -1,0 +1,322 @@
+//! The window: board on the left, players, moves and chat on the right.
+
+use crate::game::Game;
+use crate::player::{Seat, agent, engine};
+use crate::review::Review;
+use crate::table::Table;
+use cozy_chess::Color;
+use egui::containers::menu::MenuButton;
+use egui::{Align, Button, CentralPanel, Context, Layout, Panel, RichText, Ui};
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+
+mod art;
+pub mod board;
+mod chat;
+pub mod look;
+mod review;
+mod seats;
+mod speech;
+mod tiles;
+
+use board::BoardView;
+
+/// Thinking time an engine starts with.
+const MILLIS: u64 = 1000;
+
+/// A side and the engine chosen for it.
+type Picked = (Color, PathBuf);
+
+pub struct ChessApp {
+    pub table: Table,
+    pub board: BoardView,
+    engines: Vec<engine::Found>,
+    /// Which agents' programs are installed, looked up once.
+    agents: Vec<(acrux::orbit::backend::BackendKind, bool)>,
+    draft: String,
+    fen: String,
+    message: Option<String>,
+    pub review: Option<Review>,
+    /// The review fills the window; otherwise it only accompanies the game.
+    reviewing: bool,
+    /// Review games without a person while they are played.
+    live: bool,
+    /// Play illegal moves too, in games without a person.
+    loose: bool,
+    /// Show the players' ideas as arrows.
+    arrows: bool,
+    pub speech: speech::Speech,
+    /// An engine picked in the file dialog, for this side.
+    picked: (mpsc::Sender<Picked>, mpsc::Receiver<Picked>),
+}
+
+impl ChessApp {
+    /// A person against the first agent that is installed, else the first engine. Nothing runs
+    /// before the first move.
+    pub fn new(ctx: &Context) -> std::io::Result<Self> {
+        let engines = engine::discover();
+        let agents: Vec<_> = agent::KINDS.into_iter().map(|k| (k, agent::installed(k))).collect();
+        let opponent = agents
+            .iter()
+            .find(|(_, installed)| *installed)
+            .map(|(kind, _)| Seat::Agent { kind: *kind, model: None })
+            .or_else(|| engines.first().map(engine_seat))
+            .unwrap_or(Seat::Human);
+        let app = Self::with_players(ctx, Seat::Human, opponent, engines, agents)?;
+        app.table.load_models();
+        Ok(app)
+    }
+
+    pub fn with_players(
+        ctx: &Context,
+        white: Seat,
+        black: Seat,
+        engines: Vec<engine::Found>,
+        agents: Vec<(acrux::orbit::backend::BackendKind, bool)>,
+    ) -> std::io::Result<Self> {
+        look::install(ctx);
+        let wake = ctx.clone();
+        let mut table = Table::new(white, black, Arc::new(move || wake.request_repaint()))?;
+        table.fallback = agents.iter().find(|(_, installed)| *installed).map(|(kind, _)| *kind);
+        Ok(Self {
+            table,
+            board: BoardView::default(),
+            engines,
+            agents,
+            draft: String::new(),
+            fen: String::new(),
+            message: None,
+            review: None,
+            reviewing: false,
+            live: false,
+            loose: false,
+            arrows: true,
+            speech: speech::Speech::default(),
+            picked: mpsc::channel(),
+        })
+    }
+
+    fn status(&self, ui: &mut Ui) {
+        let game = &self.table.game;
+        if let Some(outcome) = game.outcome() {
+            ui.label(RichText::new(format!("{}  {}", outcome.text(), outcome.score())).heading().strong());
+            return;
+        }
+        let side = crate::game::color_name(game.turn());
+        let check = if game.in_check() { ", in check" } else { "" };
+        let paused = if self.table.paused && self.table.busy().is_none() { "  (paused)" } else { "" };
+        ui.label(RichText::new(format!("{side} to move{check}{paused}")).heading());
+    }
+
+    fn controls(&mut self, ui: &mut Ui) {
+        let gap = ui.spacing().item_spacing.x;
+        let full = ui.available_width();
+        let size = |columns: f32| egui::vec2((full - gap * (columns - 1.0)) / columns, 30.0);
+        ui.horizontal(|ui| {
+            let size = size(4.0);
+            if ui.add_sized(size, Button::new("New game")).clicked() {
+                self.restart(Game::default());
+            }
+            let moved = !self.table.game.moves().is_empty() || self.table.game.outcome().is_some();
+            if ui.add_enabled(moved, Button::new("Take back").min_size(size)).clicked() {
+                self.table.undo();
+                self.speech.stop();
+                self.board.clear();
+            }
+            let running = self.table.game.outcome().is_none();
+            if self.table.has_human() {
+                if ui.add_enabled(running && moved, Button::new("Resign").min_size(size)).clicked() {
+                    self.table.resign_human();
+                }
+            } else {
+                let on = running && !self.table.paused && !self.table.stepping;
+                if ui.add_enabled(on, Button::new("Pause").min_size(size)).clicked() {
+                    self.table.paused = true;
+                }
+            }
+            self.review_button(ui, size);
+        });
+        ui.horizontal(|ui| {
+            let size = size(3.0);
+            if ui.add_sized(size, Button::new("Flip")).clicked() {
+                self.board.flipped = !self.board.flipped;
+            }
+            self.speech_menu(ui, size);
+            MenuButton::from_button(Button::new("Position").min_size(size)).ui(ui, |ui| {
+                if ui.button("Copy PGN").clicked() {
+                    ui.ctx().copy_text(self.table.pgn());
+                    ui.close();
+                }
+                if ui.button("Copy FEN").clicked() {
+                    ui.ctx().copy_text(self.table.game.fen());
+                    ui.close();
+                }
+                ui.separator();
+                ui.label("Start from a FEN");
+                ui.add(egui::TextEdit::singleline(&mut self.fen).desired_width(320.0));
+                if ui.button("Start").clicked() {
+                    match Game::from_fen(&self.fen) {
+                        Ok(game) => {
+                            self.restart(game);
+                            self.fen.clear();
+                        }
+                        Err(why) => self.message = Some(why),
+                    }
+                    ui.close();
+                }
+            });
+        });
+    }
+
+    /// Nobody at the board can make the first move, so this has to be hard to miss.
+    fn start_button(&mut self, ui: &mut Ui) {
+        let busy = self.table.busy().is_some();
+        if self.table.has_human()
+            || self.table.game.outcome().is_some()
+            || self.table.trouble().is_some()
+            || !(self.table.stepping || self.table.waiting())
+        {
+            return;
+        }
+        let label = if busy {
+            "Thinking…"
+        } else if self.table.game.moves().is_empty() {
+            "Start the game"
+        } else if self.table.stepping {
+            "Next move"
+        } else {
+            "Continue the game"
+        };
+        let size = egui::vec2(ui.available_width(), 38.0);
+        let button = look::main_button(label);
+        // It stays in place while a move is awaited, so that it can be clicked again and again.
+        let clicked = ui.add_enabled_ui(self.table.waiting(), |ui| ui.add_sized(size, button)).inner.on_hover_text("Right arrow key").clicked();
+        let key = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::ArrowRight));
+        if clicked || (key && self.table.waiting()) {
+            self.speech.stop();
+            self.table.hold = false;
+            self.table.advance();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Only for games without a person.
+    fn options(&mut self, ui: &mut Ui) {
+        if self.table.has_human() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            look::chip(ui, &mut self.table.stepping, "Move by move").on_hover_text("Every move waits for you");
+            ui.add_enabled_ui(!self.engines.is_empty(), |ui| {
+                look::chip(ui, &mut self.live, "Live review")
+                    .on_hover_text("An engine judges each move as it is played")
+                    .on_disabled_hover_text("Needs a UCI engine");
+            });
+            look::chip(ui, &mut self.arrows, "Idea arrows").on_hover_text("Solid: what the players are aiming at. Dashed: what they expect from the opponent.");
+            let loose = look::chip(ui, &mut self.loose, "Allow illegal moves").on_hover_text(
+                "Moves aren't checked: a piece goes wherever the player says. Losing the king ends the game.",
+            );
+            if loose.changed() {
+                self.table.set_unchecked(self.loose);
+            }
+        });
+    }
+
+    fn restart(&mut self, game: Game) {
+        self.table.new_game(game);
+        self.speech.stop();
+        self.board.clear();
+        self.message = None;
+        // Two machines wait for a go, since agents cost usage.
+        self.table.paused = !self.table.has_human();
+    }
+
+    fn moves(&mut self, ui: &mut Ui) {
+        // Verdicts belong to the live review; a game with a person has none.
+        let game = &self.table.game;
+        let clicked = tiles::moves(ui, game, self.review.as_ref(), game.moves().len(), 118.0);
+        if let (Some(ply), Some(review)) = (clicked, &mut self.review) {
+            review.ply = ply;
+            self.reviewing = true;
+        }
+    }
+
+    fn problems(&mut self, ui: &mut Ui) {
+        if let Some(why) = self.table.trouble().map(str::to_owned) {
+            ui.colored_label(ui.visuals().error_fg_color, why);
+            if ui.button("Try again").clicked() {
+                self.table.retry();
+            }
+        }
+        if let Some(why) = self.speech.trouble() {
+            ui.colored_label(ui.visuals().warn_fg_color, why);
+        }
+        if let Some(message) = &self.message {
+            ui.colored_label(ui.visuals().warn_fg_color, message);
+        }
+    }
+}
+
+/// What surrounds the board.
+fn backdrop() -> egui::Frame {
+    egui::Frame::new().fill(look::PANEL).inner_margin(egui::Margin::same(8))
+}
+
+fn side_panel(id: &'static str) -> Panel {
+    let frame = egui::Frame::new().fill(look::PANEL).inner_margin(egui::Margin::same(14));
+    Panel::right(id).exact_size(400.0).resizable(false).show_separator_line(false).frame(frame)
+}
+
+fn engine_seat(found: &engine::Found) -> Seat {
+    Seat::Engine { name: found.name.clone(), path: found.path.clone(), millis: MILLIS, elo: None }
+}
+
+impl eframe::App for ChessApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+impl ChessApp {
+    pub fn show(&mut self, ui: &mut Ui) {
+        while let Ok((side, path)) = self.picked.1.try_recv() {
+            let found = engine::Found { name: engine::name_of(&path), path };
+            self.seat_player(side, engine_seat(&found));
+            if !self.engines.contains(&found) {
+                self.engines.push(found);
+            }
+        }
+        self.read_aloud();
+        self.table.tick();
+        self.follow_review(ui.ctx());
+        if self.reviewing {
+            self.show_review(ui);
+            return;
+        }
+
+        side_panel("side").show(ui, |ui| {
+            self.status(ui);
+            let near = if self.board.flipped { Color::Black } else { Color::White };
+            self.seat_card(ui, !near);
+            self.seat_card(ui, near);
+            self.controls(ui);
+            self.options(ui);
+            self.start_button(ui);
+            self.problems(ui);
+            ui.add_space(4.0);
+            self.moves(ui);
+            ui.add_space(4.0);
+            ui.with_layout(Layout::top_down(Align::Min), |ui| self.chat(ui));
+        });
+        self.board.notes = board::Notes::default();
+        self.show_live(ui);
+        self.show_ideas(self.table.game.moves().len());
+        CentralPanel::default().frame(backdrop()).show(ui, |ui| {
+            if let Some(mv) = self.board.show(ui, &self.table.game, self.table.human_to_move()) {
+                self.message = self.table.play_human(&mv).err();
+                // The opponent is asked in the next frame.
+                ui.ctx().request_repaint();
+            }
+        });
+    }
+}

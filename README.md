@@ -1,0 +1,56 @@
+# Acrux Chess
+
+A chess board where people, coding agents (Claude Code, Codex, Antigravity, Kimi, local models) and
+UCI engines (Stockfish, Leela, ...) play each other in any combination.
+
+```sh
+cargo run --release
+cargo test
+cargo run --example match -- engine claude 10    # without a window
+```
+
+* **Rules.** Every move, whoever makes it, goes through `Game::play` (`src/game.rs`), which only accepts
+  moves from the legal list. Castling, en passant, promotion, mate, stalemate, threefold repetition, the
+  fifty-move rule and dead positions are covered; the generator (cozy-chess) is tested against published
+  perft counts. Threefold and fifty moves end the game without a claim.
+* **Agents** run through [Acrux](https://github.com/Chlebqowy/acrux)'s backends, pinned by commit in
+  `Cargo.toml`. Each request carries the whole game: moves, last move, diagram, FEN, castling rights, en
+  passant, draw counters and legal moves. An illegal answer is refused with the reason, up to five times.
+* **Fair play.** Agents are told not to use tools. Permission requests are refused, Claude's tools are denied
+  outright, and any tool call shows up in the chat panel.
+* **Engines** are found on PATH and in En Croissant, or added by hand from the player menu.
+* **Chat** appears when a person plays an agent. It shares the agent's session with the game.
+
+
+Right-drag draws an arrow and right-click circles a square; repeat to remove one, left-click to clear all.
+
+**Review** (when a game is over) has an engine judge every move: chances and accuracy after lichess's formulas,
+errors with the better move, and arrow keys to step through.
+
+**Games without a person** go one move per click (or right arrow key) unless "Move by move" is off. They can have
+a live review beside the board, and "Allow illegal moves" turns the checking off: a piece goes wherever the player
+says, agents aren't told that nobody checks (they just get no list of legal moves), and losing the king ends the game. Agents write a commentary
+on each move, and a model in a session of its own speaks for the engine from its evaluation and the start of its
+line. Neither player ever sees the other's comments.
+
+**Review.** The verdicts follow chess.com's classes and published limits, with positions judged by your own engine. A
+move is brilliant only if it gives up a piece for real (the captures are played through on the board), nothing else
+won as easily, and a second look eight times as long agrees. Small differences from chess.com remain: its exact
+rules aren't public. Click a move tile or the graph to go there.
+
+**Speech.** "Speech" reads comments aloud with [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), on this computer.
+It looks in `~/voice`, `~/.local/share/kokoro` or `$ACRUX_CHESS_KOKORO` for `kokoro-v1.0.onnx`, `voices-v1.0.bin` and
+a Python environment (`tts-venv`, `.venv` or `venv`) with `kokoro-onnx`. Machines wait until a comment has been read.
+
+**Stockfish in the chat.** An engine is voiced by a model, also against a person. Then the model isn't told the
+engine's plans or evaluation, so it can't give them away.
+
+Pieces by [RhosGFX](https://rhosgfx.itch.io/) (CC0, recoloured); opening names from
+[lichess](https://github.com/lichess-org/chess-openings) (CC0).
+
+**Idea arrows.** In games without a person, each agent (and the engine's voice) can add up to two arrows for its
+ideas: white for White, charcoal for Black, fainter once the opponent has replied. Dashed arrows are
+the replies a player expects from its opponent, in the opponent's colour. Arrows that the piece couldn't follow are
+dropped. Green is the review's better move, orange your own (right mouse button).
+
+The typeface is [Inter](https://rsms.me/inter/) (OFL, `assets/fonts/INTER_OFL.txt`).

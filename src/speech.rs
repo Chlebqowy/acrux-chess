@@ -1,0 +1,427 @@
+//! Reads the players' comments aloud with Kokoro, on this computer. Kokoro is a Python program, so a
+//! small helper (`speech.py`) stays open and turns one sentence at a time into a WAV file; the next
+//! sentence is made while the last one plays.
+
+use anyhow::{Context, Result, bail};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::{Notify, mpsc};
+
+const MODEL: &str = "kokoro-v1.0.onnx";
+const VOICES: &str = "voices-v1.0.bin";
+const PLAYERS: [(&str, &[&str]); 4] =
+    [("pw-play", &[]), ("paplay", &[]), ("aplay", &["-q"]), ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"])];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kokoro {
+    folder: PathBuf,
+    python: PathBuf,
+}
+
+/// A folder with Kokoro's two model files and a Python environment that has `kokoro_onnx`.
+pub fn discover() -> Option<Kokoro> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let named = std::env::var_os("ACRUX_CHESS_KOKORO").map(PathBuf::from);
+    let usual = ["voice", ".local/share/kokoro", ".local/share/acrux-chess/kokoro", "Important/voice"];
+    named.into_iter().chain(usual.map(|p| home.join(p))).find_map(|folder| {
+        let python = ["tts-venv", ".venv", "venv"].map(|v| folder.join(v).join("bin/python")).into_iter().find(|p| p.is_file())?;
+        (folder.join(MODEL).is_file() && folder.join(VOICES).is_file()).then_some(Kokoro { folder, python })
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Style {
+    pub voice: String,
+    pub speed: f32,
+    pub volume: f32,
+}
+
+struct Job {
+    text: String,
+    style: Style,
+    round: u64,
+}
+
+#[derive(Default)]
+struct Shared {
+    /// Comments that aren't finished yet.
+    open: AtomicUsize,
+    /// Raised by `stop`: whatever belongs to an earlier round is dropped.
+    round: AtomicU64,
+    hush: Notify,
+    voices: Mutex<Vec<String>>,
+    trouble: Mutex<Option<String>>,
+}
+
+pub struct Speaker {
+    jobs: mpsc::UnboundedSender<Job>,
+    shared: Arc<Shared>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Speaker {
+    pub fn start(rt: &tokio::runtime::Handle, kokoro: Kokoro, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (jobs, queue) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared::default());
+        let state = Arc::clone(&shared);
+        let task = rt.spawn(async move {
+            if let Err(error) = run(&kokoro, queue, &state, &wake).await {
+                *lock(&state.trouble) = Some(format!("Can't read aloud: {error:#}"));
+                state.open.store(0, Ordering::Release);
+                wake();
+            }
+        });
+        Self { jobs, shared, task }
+    }
+
+    pub fn say(&self, text: &str, style: Style) {
+        let text = speakable(text);
+        if text.is_empty() || self.trouble().is_some() {
+            return;
+        }
+        self.shared.open.fetch_add(1, Ordering::AcqRel);
+        let _ = self.jobs.send(Job { text, style, round: self.shared.round.load(Ordering::Acquire) });
+    }
+
+    /// Falls silent and forgets what was still to be said.
+    pub fn stop(&self) {
+        self.shared.round.fetch_add(1, Ordering::AcqRel);
+        self.shared.hush.notify_waiters();
+    }
+
+    /// How many comments are waiting or being read.
+    pub fn open(&self) -> usize {
+        self.shared.open.load(Ordering::Acquire)
+    }
+
+    pub fn trouble(&self) -> Option<String> {
+        lock(&self.shared.trouble).clone()
+    }
+
+    /// Empty until the model is loaded.
+    pub fn voices(&self) -> Vec<String> {
+        lock(&self.shared.voices).clone()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One sentence's sound; the last one of a comment closes it.
+struct Clip {
+    file: Option<PathBuf>,
+    round: u64,
+    last: bool,
+}
+
+async fn run(
+    kokoro: &Kokoro,
+    mut queue: mpsc::UnboundedReceiver<Job>,
+    shared: &Arc<Shared>,
+    wake: &Arc<dyn Fn() + Send + Sync>,
+) -> Result<()> {
+    let (player, arguments) = PLAYERS
+        .into_iter()
+        .find(|(name, _)| acrux::orbit::agents::find_on_path(name).is_some())
+        .context("No program to play sound (pw-play, paplay, aplay or ffplay)")?;
+    let folder = tempfile::Builder::new().prefix("acrux-chess-").tempdir()?;
+    let mut helper = Helper::start(kokoro, folder.path()).await?;
+    *lock(&shared.voices) = std::mem::take(&mut helper.voices);
+    wake();
+
+    let (clips, mut ready) = mpsc::channel::<Clip>(2);
+    let make = async {
+        while let Some(job) = queue.recv().await {
+            let sentences = sentences(&job.text);
+            let count = sentences.len();
+            for (n, sentence) in sentences.into_iter().enumerate() {
+                let current = shared.round.load(Ordering::Acquire) == job.round;
+                let file = if current { Some(helper.speak(&sentence, &job.style).await?) } else { None };
+                if clips.send(Clip { file, round: job.round, last: n + 1 == count }).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let play = async {
+        while let Some(clip) = ready.recv().await {
+            if let Some(file) = clip.file {
+                // Asked for before the check, so that a stop in between isn't missed.
+                let hush = shared.hush.notified();
+                tokio::pin!(hush);
+                hush.as_mut().enable();
+                if shared.round.load(Ordering::Acquire) == clip.round {
+                    let mut sound = Command::new(player)
+                        .args(arguments)
+                        .arg(&file)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .kill_on_drop(true)
+                        .spawn()
+                        .with_context(|| format!("Can't start {player}"))?;
+                    tokio::select! {
+                        status = sound.wait() => {
+                            let status = status?;
+                            if !status.success() {
+                                bail!("{player} stopped with {status}");
+                            }
+                        }
+                        () = &mut hush => { let _ = sound.kill().await; }
+                    }
+                }
+                let _ = std::fs::remove_file(file);
+            }
+            if clip.last {
+                shared.open.fetch_sub(1, Ordering::AcqRel);
+                wake();
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(make, play)?;
+    Ok(())
+}
+
+struct Helper {
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    voices: Vec<String>,
+    /// Held for `kill_on_drop`.
+    _child: Child,
+}
+
+impl Helper {
+    async fn start(kokoro: &Kokoro, target: &std::path::Path) -> Result<Self> {
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 6);
+        let mut child = Command::new(&kokoro.python)
+            .args(["-I", "-c", include_str!("speech.py")])
+            .arg(&kokoro.folder)
+            .arg(target)
+            .arg(threads.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("Can't start {}", kokoro.python.display()))?;
+        let stdin = child.stdin.take().context("No stdin")?;
+        let lines = BufReader::new(child.stdout.take().context("No stdout")?).lines();
+        let mut helper = Self { stdin, lines, voices: Vec::new(), _child: child };
+        let hello = helper.answer().await?;
+        helper.voices =
+            hello["voices"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        Ok(helper)
+    }
+
+    async fn answer(&mut self) -> Result<serde_json::Value> {
+        let line = self.lines.next_line().await?.context("Kokoro stopped")?;
+        serde_json::from_str(&line).context("Unexpected answer from Kokoro")
+    }
+
+    async fn speak(&mut self, text: &str, style: &Style) -> Result<PathBuf> {
+        let job = serde_json::json!({
+            "text": text, "voice": style.voice, "speed": style.speed, "volume": style.volume,
+        });
+        self.stdin.write_all(format!("{job}\n").as_bytes()).await.context("Kokoro stopped")?;
+        self.stdin.flush().await?;
+        let answer = self.answer().await?;
+        if let Some(error) = answer["error"].as_str() {
+            bail!("{error}");
+        }
+        answer["file"].as_str().map(PathBuf::from).context("Unexpected answer from Kokoro")
+    }
+}
+
+fn sentences(text: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for word in text.split_whitespace() {
+        let current = out.len() - 1;
+        if !out[current].is_empty() {
+            out[current].push(' ');
+        }
+        out[current].push_str(word);
+        // Very short ones sound choppy on their own.
+        if word.ends_with(['.', '!', '?', ':']) && out[current].len() > 25 {
+            out.push(String::new());
+        }
+    }
+    out.retain(|s| !s.is_empty());
+    out
+}
+
+/// The text as one would say it: no Markdown, and moves in words.
+pub fn speakable(text: &str) -> String {
+    let plain = text.replace(['*', '`', '#', '_'], " ").replace(['–', '—'], ", ").replace('…', "...");
+    let raw: Vec<&str> = plain.split_whitespace().collect();
+    let words = raw.iter().enumerate().filter_map(|(n, w)| {
+        // The number in "12. Nf3", but not the one at the end of a sentence.
+        let number = w.strip_suffix('.').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        let before_move = || {
+            let next = raw.get(n + 1).map(|w| w.trim_end_matches([',', ';', ':', '.', '!', '?', ')']));
+            next.and_then(spoken_move).is_some()
+        };
+        if number && before_move() { None } else { word(w) }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+fn word(raw: &str) -> Option<String> {
+    let open = raw.trim_start_matches(['(', '"', '“', '\'', '[']);
+    let core = open.trim_end_matches([')', '"', '”', '\'', ']', ',', ';', ':', '.', '!', '?']);
+    let tail: String = open[core.len()..].chars().filter(|c| matches!(c, ',' | ';' | ':' | '.' | '!' | '?')).collect();
+    // `1.e4`, `3...a6` and `12.` carry a move number that nobody says.
+    let digits = core.len() - core.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let after = &core[digits..];
+    let unnumbered = after.trim_start_matches('.');
+    let numbered = digits > 0 && (after.starts_with('.') || (after.is_empty() && open[core.len()..].starts_with("...")));
+    if numbered && unnumbered.is_empty() {
+        return None;
+    }
+    let candidate = if numbered || digits == 0 { unnumbered } else { core };
+    // `f5/g4` and `e5-pawn` are taken apart; castling has dashes of its own.
+    let said = spoken_move(candidate).unwrap_or_else(|| {
+        if candidate.contains(['/', '-']) {
+            let parts = candidate.split(['/', '-']).map(|p| spoken_move(p).unwrap_or_else(|| p.to_owned()));
+            let joint = if candidate.contains('/') { " or " } else { " " };
+            parts.collect::<Vec<_>>().join(joint)
+        } else {
+            candidate.to_owned()
+        }
+    });
+    Some(format!("{said}{tail}"))
+}
+
+fn spoken_move(text: &str) -> Option<String> {
+    let (text, end) = match text.strip_suffix('+') {
+        Some(rest) => (rest, " check"),
+        None => (text, ""),
+    };
+    match text {
+        "O-O" | "0-0" => return Some(format!("castles kingside{end}")),
+        "O-O-O" | "0-0-0" => return Some(format!("castles queenside{end}")),
+        _ => {}
+    }
+    if !text.is_ascii() {
+        return None;
+    }
+    let (text, promotion) = match text.split_once('=') {
+        Some((rest, piece)) => (rest, Some(name(piece.chars().next()?)?)),
+        None => (text, None),
+    };
+    let square = |s: &str| {
+        matches!(s.as_bytes(), [b'a'..=b'h', b'1'..=b'8']).then(|| format!("{} {}", s[..1].to_uppercase(), &s[1..]))
+    };
+    let split = text.len().checked_sub(2)?;
+    let target = square(&text[split..])?;
+    let head = &text[..split];
+    let (piece, rest) = match head.chars().next() {
+        Some(c) if c.is_ascii_uppercase() => (Some(name(c)?), &head[1..]),
+        _ => (None, head),
+    };
+    let (from, takes) = match rest.strip_suffix('x') {
+        Some(from) => (from, true),
+        None => (rest, false),
+    };
+    if !matches!(from.as_bytes(), [] | [b'a'..=b'h' | b'1'..=b'8'] | [b'a'..=b'h', b'1'..=b'8']) {
+        return None;
+    }
+    let mut out: Vec<String> = piece.map(str::to_owned).into_iter().collect();
+    if !from.is_empty() {
+        out.push(square(from).unwrap_or_else(|| from.to_uppercase()));
+    }
+    if takes {
+        out.push("takes".into());
+    }
+    out.push(target);
+    if let Some(piece) = promotion {
+        out.push(format!("promotes to {piece}"));
+    }
+    Some(out.join(" ") + end)
+}
+
+fn name(letter: char) -> Option<&'static str> {
+    Some(match letter {
+        'K' => "king",
+        'Q' => "queen",
+        'R' => "rook",
+        'B' => "bishop",
+        'N' => "knight",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_moves_in_words() {
+        for (text, said) in [
+            ("I play 1...e5.", "I play E 5."),
+            ("After 2.Nf3 Nc6, Bb5 follows.", "After knight F 3 knight C 6, bishop B 5 follows."),
+            ("2... Nf6 hits e4", "knight F 6 hits E 4"),
+            ("Nxe5+ and exd5!", "knight takes E 5 check and E takes D 5!"),
+            ("Rad1, R1e2 (Qh4xe1)", "rook A D 1, rook 1 E 2 queen H 4 takes E 1"),
+            ("O-O, then 0-0-0", "castles kingside, then castles queenside"),
+            ("exd8=Q+ wins", "E takes D 8 promotes to queen check wins"),
+            ("**Plan:** the e5-pawn, f5/g4", "Plan: the E 5 pawn, F 5 or G 4"),
+            ("In 1972 I had 3 pawns, a half-open file.", "In 1972 I had 3 pawns, a half open file."),
+            ("A bad idea. Be4 it's late — żółw", "A bad idea. bishop E 4 it's late , żółw"),
+            ("Then 12. Nf3, by move 14.", "Then knight F 3, by move 14."),
+            ("", ""),
+        ] {
+            assert_eq!(speakable(text), said, "{text}");
+        }
+    }
+
+    #[test]
+    fn splits_sentences() {
+        assert_eq!(sentences("Yes. This is the first long sentence. Second one"), ["Yes. This is the first long sentence.", "Second one"]);
+    }
+
+    /// The real thing, silently. Skipped without Kokoro.
+    #[test]
+    fn reads_and_stops() {
+        let Some(kokoro) = discover() else {
+            eprintln!("skipped: Kokoro isn't installed");
+            return;
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let speaker = Speaker::start(rt.handle(), kokoro, Arc::new(|| {}));
+        let style = Style { voice: "am_fenrir".into(), speed: 1.3, volume: 0.0 };
+        let wait = |limit: u64, done: &dyn Fn() -> bool| {
+            let started = std::time::Instant::now();
+            while !done() {
+                assert!(speaker.trouble().is_none(), "{:?}", speaker.trouble());
+                assert!(started.elapsed().as_secs() < limit, "too slow");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        speaker.say("Nf3.", style.clone());
+        assert_eq!(speaker.open(), 1);
+        wait(60, &|| speaker.open() == 0);
+        assert!(speaker.voices().contains(&"bf_emma".to_owned()));
+        // Long enough to take far more than the limit if stopping didn't work.
+        for _ in 0..5 {
+            speaker.say(&"The knight comes to f3 and looks at the pawn on e5. ".repeat(8), style.clone());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        speaker.stop();
+        wait(8, &|| speaker.open() == 0);
+        speaker.say("Still here.", style);
+        wait(20, &|| speaker.open() == 0);
+    }
+}

@@ -1,0 +1,270 @@
+use super::*;
+
+fn agent() -> Seat {
+    Seat::Agent { kind: BackendKind::Claude, model: None }
+}
+
+fn table(white: Seat, black: Seat) -> Table {
+    Table::new(white, black, Arc::new(|| {})).unwrap()
+}
+
+/// Pretends that `side` was asked, without starting a real agent.
+fn awaiting(t: &mut Table, side: Color, tries: Option<u32>) {
+    let messages = t.unanswered().len();
+    t.pending = Some(Pending { id: 999, side, tries, messages, said: String::new() });
+}
+
+#[test]
+fn agents_moves_go_through_the_rules() {
+    let mut t = table(Seat::Human, agent());
+    t.play_human("e2e4").unwrap();
+    assert!(t.play_human("d2d4").is_err(), "not the person's move");
+    awaiting(&mut t, Color::Black, Some(1));
+    t.answer("Classical.\nMOVE: e7e5");
+    assert_eq!(t.game.movetext(), "1. e4 e5");
+    assert_eq!(t.log.last().unwrap().text, "Classical.");
+}
+
+#[test]
+fn stops_after_too_many_illegal_answers() {
+    for answer in ["MOVE: e7e4", "I like e5"] {
+        let mut t = table(Seat::Human, agent());
+        t.play_human("e2e4").unwrap();
+        awaiting(&mut t, Color::Black, Some(TRIES));
+        t.answer(answer);
+        assert!(t.trouble().unwrap().contains("in 5 tries"));
+        assert_eq!(t.game.moves().len(), 1);
+    }
+}
+
+#[test]
+fn engines_are_checked_too() {
+    let engine = Seat::Engine { name: "Broken".into(), path: "/nonexistent".into(), millis: 1, elo: None };
+    let mut t = table(engine, Seat::Human);
+    awaiting(&mut t, Color::White, Some(1));
+    t.answer("e2e5");
+    assert!(t.trouble().is_some());
+    assert!(t.game.moves().is_empty());
+}
+
+#[test]
+fn chat_only_with_an_agent() {
+    let engine = Seat::Engine { name: "E".into(), path: "/nonexistent".into(), millis: 1, elo: None };
+    assert_eq!(table(Seat::Human, engine.clone()).chat_partner(), None);
+    assert_eq!(table(engine, agent()).chat_partner(), None);
+    assert_eq!(table(agent(), agent()).chat_partner(), None);
+    assert_eq!(table(Seat::Human, Seat::Human).chat_partner(), None);
+
+    let mut t = table(agent(), Seat::Human);
+    assert_eq!(t.chat_partner(), Some(Color::White));
+    t.send_chat("  ");
+    assert!(t.log().is_empty());
+    t.send_chat("first");
+    awaiting(&mut t, Color::White, None);
+    // Written while the agent answers the first one.
+    t.send_chat("second");
+    // A chat answer never moves a piece.
+    t.answer("Hello!\nMOVE: e2e4");
+    assert!(t.game.moves().is_empty());
+    assert_eq!(t.unanswered(), ["second"]);
+    assert_eq!(t.log().last().unwrap().text, "Hello!");
+}
+
+#[test]
+fn takeback_returns_to_the_person_and_drops_the_answer() {
+    let mut t = table(Seat::Human, agent());
+    t.play_human("e2e4").unwrap();
+    awaiting(&mut t, Color::Black, Some(1));
+    t.answer("MOVE: e7e5");
+    t.undo();
+    assert!(t.game.moves().is_empty());
+
+    t.play_human("e2e4").unwrap();
+    awaiting(&mut t, Color::Black, Some(1));
+    t.undo();
+    assert!(t.busy().is_none() && t.game.moves().is_empty());
+}
+
+#[test]
+fn resigning() {
+    let mut t = table(Seat::Human, agent());
+    t.play_human("e2e4").unwrap();
+    awaiting(&mut t, Color::Black, Some(1));
+    t.answer("MOVE: resign");
+    assert_eq!(t.game.outcome(), Some(Outcome::Resignation { winner: Color::White }));
+    t.undo();
+    assert_eq!((t.game.outcome(), t.game.moves().len()), (None, 1));
+    t.resign_human();
+    assert_eq!(t.game.outcome(), Some(Outcome::Resignation { winner: Color::Black }));
+}
+
+#[test]
+fn unchecked_games_play_illegal_moves() {
+    let mut t = table(agent(), agent());
+    t.set_unchecked(true);
+    awaiting(&mut t, Color::White, Some(1));
+    t.answer("Surprise.\nMOVE: d1f7");
+    assert_eq!(t.game.movetext(), "1. Qd1xf7 {illegal}");
+    assert!(t.log()[0].text.contains("can't reach f7"));
+    assert!(t.trouble().is_none());
+
+    // With a person at the board the rules are back.
+    t.new_game(Game::default());
+    t.set_seat(Color::Black, Seat::Human);
+    assert!(t.checked());
+    awaiting(&mut t, Color::White, Some(TRIES));
+    t.answer("MOVE: d1f7");
+    assert!(t.game.moves().is_empty());
+}
+
+#[test]
+fn agents_never_see_each_others_plans() {
+    let mut t = table(agent(), agent());
+    for (side, answer) in [(Color::White, "SECRET-W\nMOVE: e2e4"), (Color::Black, "SECRET-B\nMOVE: e7e5")] {
+        awaiting(&mut t, side, Some(1));
+        t.answer(answer);
+    }
+    assert_eq!(t.log().len(), 2, "spectators see both");
+    for (side, own, other) in [(Color::White, "SECRET-W", "SECRET-B"), (Color::Black, "SECRET-B", "SECRET-W")] {
+        let chat = t.chat_for(side);
+        let sent = prompt::briefing(side, &t.seat(!side).described(), false, true, &chat)
+            + &prompt::move_request(&t.game, side, true, true, &t.unanswered())
+            + &prompt::rejection(&t.game, true, "why");
+        assert!(sent.contains(own) && !sent.contains(other), "{sent}");
+    }
+}
+
+fn engine() -> Seat {
+    Seat::Engine { name: "E".into(), path: "/nonexistent".into(), millis: 1, elo: None }
+}
+
+#[test]
+fn machines_wait_for_each_step() {
+    let mut t = table(engine(), engine());
+    t.tick();
+    assert!(t.waiting() && t.busy().is_none());
+    t.advance();
+    t.tick();
+    assert_eq!(t.busy(), Some(Color::White));
+    awaiting(&mut t, Color::White, Some(1));
+    t.answer("e2e4");
+    t.tick();
+    assert!(t.waiting() && t.busy().is_none(), "one step, one move");
+    t.stepping = false;
+    t.tick();
+    assert_eq!(t.busy(), Some(Color::Black));
+    // A person never has to press anything for the opponent to answer.
+    let mut t = table(Seat::Human, engine());
+    t.play_human("e2e4").unwrap();
+    t.tick();
+    assert_eq!(t.busy(), Some(Color::Black));
+}
+
+#[test]
+fn only_engines_get_a_voice() {
+    assert_eq!(table(engine(), agent()).speaker(Color::White), Some(agent()));
+    assert_eq!(table(engine(), agent()).speaker(Color::Black), None);
+    assert_eq!(table(engine(), Seat::Human).speaker(Color::White), None);
+    let mut t = table(engine(), Seat::Human);
+    t.fallback = Some(BackendKind::Claude);
+    assert_eq!(t.speaker(Color::White), Some(agent()));
+    let mut t = table(engine(), engine());
+    assert_eq!(t.speaker(Color::White), None);
+    t.set_voice(Voice::Agent(BackendKind::Claude));
+    assert_eq!(t.speaker(Color::Black), Some(agent()));
+}
+
+#[test]
+fn an_engines_comment_stays_in_place_and_secret() {
+    let mut t = table(engine(), agent());
+    t.game.play("e4").unwrap();
+    t.comment = Some(Comment { id: 7, side: Color::White, ply: Some(1), messages: 0, text: String::new() });
+    // The reply comes before the comment is done.
+    awaiting(&mut t, Color::Black, Some(1));
+    t.answer("Mine.\nMOVE: e7e5");
+    t.hear_comment(Say::Done("ENGINE-PLAN".into()));
+    let order: Vec<_> = t.log().iter().map(|e| (e.text.as_str(), e.about)).collect();
+    assert_eq!(order, [("ENGINE-PLAN", Some(1)), ("Mine.", Some(2))]);
+    assert_eq!(t.chat_for(Color::Black).len(), 1);
+
+    // A failing commentator doesn't stop the game.
+    t.comment = Some(Comment { id: 8, side: Color::White, ply: Some(1), messages: 0, text: String::new() });
+    t.hear_comment(Say::Failed("no".into()));
+    assert!(t.trouble().is_none() && t.voice() == Voice::Off);
+}
+
+#[test]
+fn a_person_can_chat_with_an_engines_voice() {
+    let mut t = table(Seat::Human, engine());
+    assert_eq!(t.chat_partner(), None, "no model to speak for it");
+    t.fallback = Some(BackendKind::Claude);
+    assert_eq!(t.chat_partner(), Some(Color::Black));
+    t.send_chat("hi");
+    t.comment = Some(Comment { id: 7, side: Color::Black, ply: None, messages: 1, text: String::new() });
+    t.play_human("e4").unwrap();
+    // The engine is asked for its move meanwhile, and the message isn't its business.
+    t.tick();
+    assert_eq!((t.busy(), t.pending.as_ref().unwrap().messages), (Some(Color::Black), 0));
+    t.hear_comment(Say::Done("hello".into()));
+    assert!(t.unanswered().is_empty());
+    assert_eq!(t.log().last().unwrap().text, "hello");
+    let ids: Vec<_> = t.log().iter().map(|e| e.id).collect();
+    assert!(ids[0] < ids[1]);
+    // Another thinking time keeps the chat, another player doesn't.
+    t.set_seat(Color::Black, Seat::Engine { name: "E".into(), path: "/nonexistent".into(), millis: 2, elo: None });
+    assert_eq!(t.log().len(), 2);
+    t.set_seat(Color::Black, agent());
+    assert!(t.log().is_empty());
+}
+
+#[test]
+fn arrows_belong_to_a_move() {
+    use cozy_chess::Square::*;
+    let own = |side, from, to| Arrow { side, reply: false, from, to };
+    let mut t = table(engine(), agent());
+    t.game.play("e4").unwrap();
+    t.comment = Some(Comment { id: 1, side: Color::White, ply: Some(1), messages: 0, text: String::new() });
+    // White can't move Black's pawn, and the rook doesn't jump like that.
+    t.hear_comment(Say::Done("Space.\nARROWS: d7d5 f1c4 a1b3 g1f3 d2d4\nREPLY: e7e5 d2d4 c7c5".into()));
+    assert_eq!(t.log()[0].text, "Space.");
+    let plans = [(own(Color::White, F1, C4), true), (own(Color::White, G1, F3), true)];
+    let reply = |from, to| (Arrow { side: Color::Black, reply: true, from, to }, true);
+    assert_eq!(t.ideas(1)[..2], plans);
+    assert_eq!(t.ideas(1)[2..], [reply(E7, E5), reply(C7, C5)]);
+    t.game.play("e5").unwrap();
+    t.settle(Color::Black, 0, "Mine too.".into(), vec![own(Color::Black, B8, C6)]);
+    // The expected replies are gone once there is one.
+    assert_eq!(t.ideas(2).iter().map(|i| i.1).collect::<Vec<_>>(), [false, false, true]);
+    assert_eq!(t.ideas(2)[2].0, own(Color::Black, B8, C6));
+    // Once the knight has moved, its old arrow is gone.
+    t.game.play("Nf3").unwrap();
+    assert_eq!(t.ideas(3), [(own(Color::Black, B8, C6), false)]);
+    t.undo();
+    t.undo();
+    assert_eq!(t.ideas(1)[..2], plans);
+    t.game.play("e6").unwrap();
+    assert!(t.ideas(2).iter().all(|i| i.0.side == Color::White), "not those of the move taken back");
+    // A person would be shown the plan.
+    let mut t = table(Seat::Human, agent());
+    t.game.play("e4").unwrap();
+    t.game.play("e5").unwrap();
+    assert!(t.sensible(Color::Black, 2, &[(B8, C6)], &[(G1, F3)]).is_empty());
+}
+
+#[test]
+fn agents_arent_told_that_moves_go_unchecked() {
+    let mut t = table(agent(), agent());
+    t.set_unchecked(true);
+    t.game.play_unchecked("d1f7").unwrap();
+    assert!(t.game.movetext().contains("illegal"));
+    let side = Color::Black;
+    let sent = prompt::briefing(side, "x", false, t.checked(), &[])
+        + &prompt::move_request(&t.game, side, t.checked(), true, &[])
+        + &prompt::rejection(&t.game, t.checked(), "There is no piece on e5")
+        + &prompt::voice_request(&t.game, None, "");
+    for hint in ["legal", "rules", "checked", "obody", "as you wrote it"] {
+        assert!(!sent.contains(hint), "{hint}: {sent}");
+    }
+    // The usual game does say so.
+    assert!(prompt::briefing(side, "x", false, true, &[]).contains("Every move is checked"));
+}

@@ -1,0 +1,285 @@
+//! Drives the window headless. `SHOTS=<folder>` also saves pictures of it.
+
+use acrux::orbit::backend::BackendKind;
+use acrux_chess::game::{Game, Special};
+use acrux_chess::player::Seat;
+use acrux_chess::ui::ChessApp;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+fn window(white: Seat, black: Seat) -> Harness<'static, Option<ChessApp>> {
+    let mut harness = Harness::builder().with_size([1080.0, 740.0]).build_ui_state(
+        move |ui, app: &mut Option<ChessApp>| {
+            let app = app.get_or_insert_with(|| {
+                let agents = vec![(BackendKind::Claude, true), (BackendKind::Codex, false)];
+                ChessApp::with_players(ui.ctx(), white.clone(), black.clone(), Vec::new(), agents).unwrap()
+            });
+            app.show(ui);
+        },
+        None,
+    );
+    // The fonts are there from the second frame on.
+    harness.run_steps(3);
+    harness
+}
+
+fn click(harness: &mut Harness<'_, Option<ChessApp>>, labels: &[&str]) {
+    for label in labels {
+        harness.get_by_label(label).click();
+        harness.run_steps(3);
+    }
+}
+
+fn shot(harness: &mut Harness<'_, Option<ChessApp>>, name: &str) {
+    if let Some(folder) = std::env::var_os("SHOTS") {
+        let image = harness.render().unwrap();
+        image.save(std::path::Path::new(&folder).join(format!("{name}.png"))).unwrap();
+    }
+}
+
+fn game<'a>(harness: &'a Harness<'_, Option<ChessApp>>) -> &'a Game {
+    &harness.state().as_ref().unwrap().table.game
+}
+
+fn set_position(harness: &mut Harness<'_, Option<ChessApp>>, fen: &str) {
+    harness.state_mut().as_mut().unwrap().table.new_game(Game::from_fen(fen).unwrap());
+    harness.run_steps(3);
+}
+
+#[test]
+fn clicks_play_legal_moves_only() {
+    let mut h = window(Seat::Human, Seat::Human);
+    click(&mut h, &["e2 White pawn"]);
+    shot(&mut h, "picked");
+    click(&mut h, &["e5"]);
+    assert!(game(&h).moves().is_empty());
+    click(&mut h, &["e2 White pawn", "e4", "e7 Black pawn", "e5"]);
+    assert_eq!(game(&h).movetext(), "1. e4 e5");
+}
+
+#[test]
+fn castling_en_passant_and_promotion_by_mouse() {
+    let mut h = window(Seat::Human, Seat::Human);
+    set_position(&mut h, "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+    click(&mut h, &["e1 White king", "g1", "e8 Black king", "c8"]);
+    assert_eq!(game(&h).movetext(), "1. O-O O-O-O");
+
+    set_position(&mut h, "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
+    click(&mut h, &["e5 White pawn", "d6"]);
+    assert!(matches!(game(&h).moves()[0].special, Special::EnPassant(_)));
+
+    set_position(&mut h, "7k/4P3/8/8/8/8/8/4K3 w - - 0 1");
+    click(&mut h, &["e7 White pawn", "e8"]);
+    assert!(game(&h).moves().is_empty());
+    shot(&mut h, "promotion");
+    click(&mut h, &["Promote to knight"]);
+    assert_eq!(game(&h).movetext(), "1. e8=N");
+}
+
+#[test]
+fn chat_is_there_only_with_an_agent() {
+    let h = window(Seat::Human, Seat::Human);
+    assert!(h.query_by_label("Send").is_none());
+    let mut h = window(Seat::Human, Seat::Agent { kind: BackendKind::Claude, model: None });
+    assert!(h.query_by_label("Send").is_some());
+    shot(&mut h, "agent");
+}
+
+fn drag(h: &mut Harness<'_, Option<ChessApp>>, button: egui::PointerButton, from: &str, to: &str) {
+    let (start, end) = (h.get_by_label(from).rect().center(), h.get_by_label(to).rect().center());
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+    for event in [
+        egui::Event::PointerMoved(start),
+        press(start, true),
+        egui::Event::PointerMoved(start.lerp(end, 0.5)),
+        egui::Event::PointerMoved(end),
+        press(end, false),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn right_button_draws_and_never_moves() {
+    use egui::PointerButton::{Primary, Secondary};
+    let marks = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().board.marks().len();
+    let mut h = window(Seat::Human, Seat::Human);
+    drag(&mut h, Secondary, "e2 White pawn", "e4");
+    drag(&mut h, Secondary, "g1 White knight", "f3");
+    h.get_by_label("d5").click_secondary();
+    h.run_steps(3);
+    assert_eq!((marks(&h), game(&h).moves().len()), (3, 0));
+    shot(&mut h, "arrows");
+    // The same arrow again removes it.
+    drag(&mut h, Secondary, "e2 White pawn", "e4");
+    assert_eq!(marks(&h), 2);
+    click(&mut h, &["a5"]);
+    assert_eq!(marks(&h), 0);
+    // Dragging with the left button still plays, and a move clears the drawings.
+    drag(&mut h, Secondary, "g1 White knight", "f3");
+    drag(&mut h, Primary, "e2 White pawn", "e4");
+    assert_eq!((marks(&h), game(&h).movetext()), (0, "1. e4".into()));
+
+    // Drawing also works while waiting for the opponent.
+    let engine = Seat::Engine { name: "None".into(), path: "/nonexistent".into(), millis: 1, elo: None };
+    let mut h = window(engine, Seat::Human);
+    drag(&mut h, Secondary, "e7 Black pawn", "e5");
+    assert_eq!(marks(&h), 1);
+}
+
+#[test]
+fn shows_material() {
+    let mut h = window(Seat::Human, Seat::Human);
+    for mv in ["e4", "d5", "exd5", "Qxd5", "Nc3", "Qxa2", "Rxa2", "Bh3", "Nxh3"] {
+        h.state_mut().as_mut().unwrap().table.play_human(mv).unwrap();
+    }
+    h.run_steps(3);
+    h.get_by_label("White has taken: queen, bishop, pawn; ahead by 11");
+    h.get_by_label("Black has taken: pawn, pawn");
+    shot(&mut h, "material");
+}
+
+/// Runs the real engine if there is one on this computer.
+#[test]
+fn reviews_a_finished_game() {
+    let engines = acrux_chess::player::engine::discover();
+    if engines.is_empty() {
+        eprintln!("skipped: no engine installed");
+        return;
+    }
+    let mut h = Harness::builder().with_size([1080.0, 740.0]).build_ui_state(
+        move |ui, app: &mut Option<ChessApp>| {
+            app.get_or_insert_with(|| {
+                ChessApp::with_players(ui.ctx(), Seat::Human, Seat::Human, engines.clone(), Vec::new()).unwrap()
+            })
+            .show(ui);
+        },
+        None,
+    );
+    h.run_steps(3);
+    // Black falls for the scholar's mate.
+    for mv in ["e4", "e5", "Bc4", "Nc6", "Qh5"] {
+        h.state_mut().as_mut().unwrap().table.play_human(mv).unwrap();
+    }
+    h.run_steps(3);
+    click(&mut h, &["Review"]);
+    assert!(h.state().as_ref().unwrap().review.is_none(), "no help during a game");
+    for mv in ["Nf6", "Qxf7"] {
+        h.state_mut().as_mut().unwrap().table.play_human(mv).unwrap();
+    }
+    h.run_steps(3);
+    click(&mut h, &["Review"]);
+    let started = std::time::Instant::now();
+    while !h.state().as_ref().unwrap().review.as_ref().unwrap().done() {
+        assert!(started.elapsed().as_secs() < 40, "{:?}", h.state().as_ref().unwrap().review.as_ref().unwrap().trouble);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+    }
+    use acrux_chess::review::Verdict;
+    use cozy_chess::Color::{Black, White};
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(20);
+    shot(&mut h, "review");
+    let review = h.state().as_ref().unwrap().review.as_ref().unwrap();
+    assert_eq!(review.ply, 6);
+    let last = review.judged[5].as_ref().unwrap();
+    assert_eq!(last.verdict, Verdict::Blunder);
+    assert!(last.better.is_some());
+    assert_eq!((review.count(Black, Verdict::Blunder), review.count(White, Verdict::Blunder)), (1, 0));
+    assert!(review.accuracy(White).unwrap() > review.accuracy(Black).unwrap());
+    click(&mut h, &["Close"]);
+    assert!(h.state().as_ref().unwrap().review.is_none());
+    assert_eq!(game(&h).moves().len(), 7);
+}
+
+#[test]
+fn an_engine_and_an_agent_start_with_one_button() {
+    let engine = acrux_chess::player::engine::Found { name: "Missing".into(), path: "/nonexistent".into() };
+    let mut h = Harness::builder().with_size([1080.0, 740.0]).build_ui_state(
+        move |ui, app: &mut Option<ChessApp>| {
+            app.get_or_insert_with(|| {
+                let agent = Seat::Agent { kind: BackendKind::Claude, model: None };
+                let agents = vec![(BackendKind::Claude, true)];
+                ChessApp::with_players(ui.ctx(), Seat::Human, agent, vec![engine.clone()], agents).unwrap()
+            })
+            .show(ui);
+        },
+        None,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Start the game").is_none());
+    h.get_by_role_and_label(egui::Role::ComboBox, "White").click();
+    h.run_steps(5);
+    click(&mut h, &["Missing"]);
+    let table = |h: &Harness<'_, Option<ChessApp>>| {
+        let t = &h.state().as_ref().unwrap().table;
+        (t.paused, t.busy().is_some() || t.trouble().is_some())
+    };
+    assert_eq!(table(&h), (true, false));
+    shot(&mut h, "pair");
+    // The engine is asked at once, and as it doesn't exist, that never reaches the agent.
+    click(&mut h, &["Start the game"]);
+    assert_eq!(table(&h), (false, true));
+    // Another thinking time doesn't pause a running game.
+    click(&mut h, &["Limit strength"]);
+    assert!(!table(&h).0);
+}
+
+/// Two real engines, one click per move, with the live review beside the board.
+#[test]
+fn stepping_with_a_live_review() {
+    let engines = acrux_chess::player::engine::discover();
+    let Some(first) = engines.first().cloned() else {
+        eprintln!("skipped: no engine installed");
+        return;
+    };
+    let engine = Seat::Engine { name: first.name, path: first.path, millis: 50, elo: None };
+    let mut h = Harness::builder().with_size([1080.0, 740.0]).build_ui_state(
+        move |ui, app: &mut Option<ChessApp>| {
+            app.get_or_insert_with(|| {
+                ChessApp::with_players(ui.ctx(), engine.clone(), engine.clone(), engines.clone(), Vec::new()).unwrap()
+            })
+            .show(ui);
+        },
+        None,
+    );
+    h.run_steps(3);
+    click(&mut h, &["Live review", "Allow illegal moves"]);
+    let wait = |h: &mut Harness<'_, Option<ChessApp>>, ready: &dyn Fn(&ChessApp) -> bool| {
+        let started = std::time::Instant::now();
+        while !ready(h.state().as_ref().unwrap()) {
+            assert!(started.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.run_steps(1);
+        }
+    };
+    for (n, label) in ["Start the game", "Next move", "Next move"].into_iter().enumerate() {
+        click(&mut h, &[label]);
+        wait(&mut h, &|app| app.table.game.moves().len() == n + 1 && app.table.waiting());
+        // It stays at one move per click.
+        h.run_steps(5);
+        assert_eq!(game(&h).moves().len(), n + 1);
+    }
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    wait(&mut h, &|app| app.table.game.moves().len() == 4);
+    // What an agent could answer in an unchecked game.
+    let table = &mut h.state_mut().as_mut().unwrap().table;
+    assert!(!table.checked());
+    table.game.play_unchecked("d1f7").unwrap();
+    h.run_steps(2);
+    wait(&mut h, &|app| app.review.as_ref().is_some_and(|r| r.positions.len() == 6 && r.done()));
+    h.run_steps(20);
+    let judged = h.state().as_ref().unwrap().review.as_ref().unwrap().judged[4].clone().unwrap();
+    assert_eq!(judged.verdict, acrux_chess::review::Verdict::Illegal);
+    shot(&mut h, "live");
+    // A takeback starts the review over; the full screen opens and closes without ending it.
+    click(&mut h, &["Take back"]);
+    assert_eq!(h.state().as_ref().unwrap().review.as_ref().unwrap().positions.len(), 5);
+    click(&mut h, &["Review", "Close"]);
+    assert!(h.state().as_ref().unwrap().review.is_some());
+    click(&mut h, &["Live review"]);
+    assert!(h.state().as_ref().unwrap().review.is_none());
+}

@@ -1,0 +1,280 @@
+//! UCI engines (Stockfish, Leela, ...), as child processes.
+
+use super::{Ask, Reporter, Say};
+use crate::game::Game;
+use anyhow::{Context, Result, bail};
+use cozy_chess::Color;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::timeout;
+
+/// Neural engines can take a while to load their network.
+const START_LIMIT: Duration = Duration::from_secs(60);
+/// How far past its thinking time an engine may go.
+const OVERTIME: Duration = Duration::from_secs(20);
+
+const ON_PATH: [&str; 6] = ["stockfish", "lc0", "berserk", "ethereal", "komodo", "fairy-stockfish"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Engines on PATH, then the ones set up in En Croissant.
+pub fn discover() -> Vec<Found> {
+    let mut out: Vec<Found> = ON_PATH
+        .into_iter()
+        .filter_map(|bin| Some(Found { name: name_of(Path::new(bin)), path: acrux::orbit::agents::find_on_path(bin)? }))
+        .collect();
+    let list = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".local/share/org.encroissant.app/engines/engines.json"))
+        .and_then(|file| std::fs::read(file).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    for entry in list.as_ref().and_then(|l| l.as_array()).into_iter().flatten() {
+        let Some(path) = entry["path"].as_str().map(PathBuf::from).filter(|p| p.is_file()) else { continue };
+        if out.iter().all(|e| e.path != path) {
+            let name = entry["name"].as_str().map_or_else(|| name_of(&path), str::to_owned);
+            out.push(Found { name, path });
+        }
+    }
+    out
+}
+
+pub fn name_of(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut chars = stem.chars();
+    chars.next().map_or_else(|| "Engine".into(), |c| c.to_uppercase().chain(chars).collect())
+}
+
+pub(crate) struct Engine {
+    options: Vec<String>,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    /// Held for `kill_on_drop`.
+    _child: Child,
+}
+
+pub async fn run(path: PathBuf, millis: u64, elo: Option<u32>, mut asks: UnboundedReceiver<Ask>, reporter: Reporter) {
+    let mut engine = None;
+    while let Some(ask) = asks.recv().await {
+        let say = match turn(&path, millis, elo, &mut engine, &ask, &reporter).await {
+            Ok(best) => Say::Done(best),
+            Err(error) => {
+                engine = None;
+                Say::Failed(format!("{error:#}"))
+            }
+        };
+        reporter.say(ask.id, say);
+    }
+}
+
+async fn turn(
+    path: &Path,
+    millis: u64,
+    elo: Option<u32>,
+    slot: &mut Option<Engine>,
+    ask: &Ask,
+    reporter: &Reporter,
+) -> Result<String> {
+    if slot.is_none() {
+        let started = timeout(START_LIMIT, Engine::start(path, elo)).await;
+        *slot = Some(started.context("The engine didn't start in time")??);
+    }
+    let engine = slot.as_mut().context("No engine")?;
+    engine.send(&format!("{}\ngo movetime {millis}", ask.position)).await?;
+    let black = ask.black_to_move();
+    let search = async {
+        let mut plan = None;
+        loop {
+            let line = engine.line().await?;
+            let mut words = line.split_whitespace();
+            match words.next() {
+                Some("bestmove") => {
+                    if let Some(plan) = plan {
+                        reporter.say(ask.id, Say::Plan(plan));
+                    }
+                    return words.next().map(str::to_owned).context("The engine named no move");
+                }
+                Some("info") => {
+                    plan = line_of(&line, black).map(|(_, line)| line).or(plan);
+                    if let Some(eval) = eval_of(&line, black) {
+                        reporter.say(ask.id, Say::Eval(eval));
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    timeout(Duration::from_millis(millis) + OVERTIME, search).await.context("The engine didn't answer in time")?
+}
+
+impl Ask {
+    /// Engines score for the side to move; people expect White's view.
+    fn black_to_move(&self) -> bool {
+        let start_black = self.position.split_whitespace().nth(3) == Some("b") && self.position.starts_with("position fen");
+        let plies = self.position.split_once(" moves ").map_or(0, |(_, m)| m.split_whitespace().count());
+        start_black ^ (plies % 2 == 1)
+    }
+}
+
+/// `depth 20, +0.35` or `depth 20, #-3`, from White's side.
+fn eval_of(info: &str, black_to_move: bool) -> Option<String> {
+    let depth = info.split_once(" depth ")?.1.split_whitespace().next()?;
+    Some(format!("depth {depth}, {}", score_of(info, black_to_move)?))
+}
+
+/// An evaluation from White's side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Score {
+    Centipawns(i64),
+    /// Moves until mate; negative when Black mates.
+    Mate(i64),
+}
+
+impl std::fmt::Display for Score {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Centipawns(value) => write!(f, "{:+.2}", *value as f64 / 100.0),
+            Self::Mate(value) => write!(f, "#{value}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub score: Score,
+    /// The moves the engine expects, in UCI.
+    pub moves: Vec<String>,
+}
+
+fn score_of(info: &str, black_to_move: bool) -> Option<Score> {
+    let mut words = info.split_once(" score ")?.1.split_whitespace();
+    let kind = words.next()?;
+    let value: i64 = words.next()?.parse().ok()?;
+    let value = if black_to_move { -value } else { value };
+    match kind {
+        "mate" => Some(Score::Mate(value)),
+        "cp" => Some(Score::Centipawns(value)),
+        _ => None,
+    }
+}
+
+/// A finished line and its rank (0 is the best). Bounds are skipped: they aren't evaluations yet.
+fn line_of(info: &str, black_to_move: bool) -> Option<(usize, Line)> {
+    if !info.starts_with("info ") || info.contains(" lowerbound") || info.contains(" upperbound") {
+        return None;
+    }
+    let moves: Vec<_> = info.split_once(" pv ")?.1.split_whitespace().map(str::to_owned).collect();
+    let rank = info
+        .split_once(" multipv ")
+        .and_then(|(_, rest)| rest.split_whitespace().next()?.parse::<usize>().ok())
+        .unwrap_or(1);
+    Some((rank.checked_sub(1)?, Line { score: score_of(info, black_to_move)?, moves }))
+}
+
+impl Engine {
+    pub(crate) async fn start(path: &Path, elo: Option<u32>) -> Result<Self> {
+        let mut command = Command::new(path);
+        // Leela and others look for their files next to the program.
+        if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+            command.current_dir(dir);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("Can't start {}", path.display()))?;
+        let stdin = child.stdin.take().context("No engine stdin")?;
+        let lines = BufReader::new(child.stdout.take().context("No engine stdout")?).lines();
+        let mut engine = Self { options: Vec::new(), stdin, lines, _child: child };
+
+        engine.send("uci").await?;
+        let mut elo_range = None;
+        loop {
+            let line = engine.line().await.context("Not a UCI engine")?;
+            if line.trim() == "uciok" {
+                break;
+            }
+            if let Some((name, _)) = line.strip_prefix("option name ").and_then(|l| l.split_once(" type ")) {
+                engine.options.push(name.to_owned());
+            }
+            if line.starts_with("option name UCI_Elo ") {
+                let number = |key: &str| line.split_once(key)?.1.split_whitespace().next()?.parse::<u32>().ok();
+                elo_range = number(" min ").zip(number(" max "));
+            }
+        }
+        if let Some(elo) = elo {
+            let Some((min, max)) = elo_range else { bail!("This engine can't limit its strength") };
+            let elo = elo.clamp(min, max);
+            engine.send(&format!("setoption name UCI_LimitStrength value true\nsetoption name UCI_Elo value {elo}")).await?;
+        }
+        engine.send("ucinewgame\nisready").await?;
+        while engine.line().await?.trim() != "readyok" {}
+        Ok(engine)
+    }
+
+    pub(crate) async fn set(&mut self, option: &str, value: usize) -> Result<()> {
+        if self.options.iter().any(|o| o == option) {
+            self.send(&format!("setoption name {option} value {value}")).await?;
+        }
+        Ok(())
+    }
+
+    /// The best lines from `game`'s position, best first.
+    pub(crate) async fn analyse(&mut self, game: &Game, millis: u64) -> Result<Vec<Line>> {
+        self.send(&format!("{}\ngo movetime {millis}", game.uci_position())).await?;
+        let black = game.turn() == Color::Black;
+        let search = async {
+            let mut lines = Vec::new();
+            loop {
+                let line = self.line().await?;
+                if line.starts_with("bestmove") {
+                    return Ok(lines);
+                }
+                if let Some((rank, found)) = line_of(&line, black) {
+                    if rank < lines.len() {
+                        lines[rank] = found;
+                    } else if rank == lines.len() {
+                        lines.push(found);
+                    }
+                }
+            }
+        };
+        timeout(Duration::from_millis(millis) + OVERTIME, search).await.context("The engine didn't answer in time")?
+    }
+
+    async fn send(&mut self, text: &str) -> Result<()> {
+        self.stdin.write_all(format!("{text}\n").as_bytes()).await.context("The engine stopped")?;
+        self.stdin.flush().await.context("The engine stopped")
+    }
+
+    async fn line(&mut self) -> Result<String> {
+        self.lines.next_line().await.context("Can't read from the engine")?.context("The engine stopped")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scores_are_from_whites_side() {
+        let info = "info depth 12 seldepth 18 multipv 1 score cp 35 nodes 1 pv e2e4";
+        assert_eq!(eval_of(info, false).as_deref(), Some("depth 12, +0.35"));
+        assert_eq!(eval_of(info, true).as_deref(), Some("depth 12, -0.35"));
+        assert_eq!(eval_of("info depth 9 score mate -2 pv a1a2", true).as_deref(), Some("depth 9, #2"));
+        assert_eq!(eval_of("info depth 9 currmove e2e4", false), None);
+        let ask = |position: &str| Ask { id: 0, briefing: String::new(), prompt: String::new(), position: position.into() };
+        assert!(!ask("position startpos").black_to_move());
+        assert!(ask("position startpos moves e2e4").black_to_move());
+        assert!(ask("position fen 4k3/8/8/8/8/8/P7/4K3 b - - 0 12").black_to_move());
+        assert!(!ask("position fen 4k3/8/8/8/8/8/P7/4K3 b - - 0 12 moves e8d8").black_to_move());
+    }
+}

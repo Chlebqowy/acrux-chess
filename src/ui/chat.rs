@@ -1,0 +1,117 @@
+//! The chat between a person and an agent. Without a person at the board it is a read-only feed of
+//! what the agents say; without an agent it isn't there.
+
+use super::ChessApp;
+use super::look::{self, BLACK, WHITE};
+use super::seats::avatar;
+use crate::player::Seat;
+use crate::prompt;
+use crate::table::EntryKind;
+use cozy_chess::Color;
+use egui::{Align, Button, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui};
+
+impl ChessApp {
+    pub(super) fn chat(&mut self, ui: &mut Ui) {
+        let speaks = |c| matches!(self.table.seat(c), Seat::Agent { .. }) || self.table.speaker(c).is_some();
+        if !Color::ALL.into_iter().any(speaks) && self.table.log().is_empty() {
+            return;
+        }
+        let partner = self.table.chat_partner();
+        ui.label(RichText::new(match partner {
+            Some(side) => format!("Chat with {}", self.table.seat(side).name()),
+            None => "What the players say".into(),
+        }).font(look::semibold(13.5)));
+        let input = if partner.is_some() { 42.0 } else { 0.0 };
+        ScrollArea::vertical()
+            .id_salt("chat")
+            .max_height((ui.available_height() - input).max(60.0))
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| self.entries(ui));
+        if partner.is_some() {
+            self.composer(ui);
+        }
+    }
+
+    fn entries(&self, ui: &mut Ui) {
+        for entry in self.table.log() {
+            match entry.kind {
+                EntryKind::Said => {
+                    let mv = entry.about.filter(|_| self.table.chat_partner().is_none());
+                    let mv = mv.and_then(|n| self.table.game.moves().get(n - 1)).map(|m| m.san.as_str());
+                    self.bubble(ui, entry.from, mv, RichText::new(&entry.text));
+                }
+                EntryKind::Note => {
+                    let text = format!("{}: {}", self.table.seat(entry.from).name(), entry.text);
+                    ui.label(RichText::new(text).small().color(ui.visuals().warn_fg_color));
+                }
+            }
+        }
+        if let Some((side, text)) = self.table.commenting() {
+            let text = prompt::read_answer(text).said;
+            let text = if text.is_empty() { RichText::new("Commenting…").weak() } else { RichText::new(text) };
+            self.bubble(ui, side, None, text);
+        }
+        let Some(side) = self.table.busy().filter(|s| matches!(self.table.seat(*s), Seat::Agent { .. })) else {
+            return;
+        };
+        let live = self.table.live(side);
+        let text = prompt::read_answer(&live.text).said;
+        let text = if !text.is_empty() {
+            RichText::new(text)
+        } else if live.thought.is_empty() || self.table.chat_partner().is_some() {
+            // Reading an opponent's thoughts would give its plans away.
+            RichText::new("Thinking…").weak()
+        } else {
+            let start = live.thought.char_indices().rev().nth(400).map_or(0, |(i, _)| i);
+            RichText::new(&live.thought[start..]).weak()
+        };
+        self.bubble(ui, side, None, text);
+    }
+
+    /// One message beside its player's king; a person's own are on the right, without one.
+    fn bubble(&self, ui: &mut Ui, from: Color, about: Option<&str>, text: RichText) {
+        let seat = self.table.seat(from);
+        if *seat == Seat::Human {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                Frame::new().fill(WHITE).corner_radius(10).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+                    ui.set_max_width(ui.available_width() * 0.8);
+                    ui.add(Label::new(text.color(BLACK)).wrap());
+                });
+            });
+            return;
+        }
+        ui.horizontal_top(|ui| {
+            avatar(ui, seat, from, 28.0);
+            Frame::new().fill(BLACK).corner_radius(10).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.set_width(ui.available_width() - 6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(seat.name()).font(look::semibold(12.0)));
+                        if let Some(about) = about {
+                            ui.label(RichText::new(about).small().weak());
+                        }
+                    });
+                    ui.label(text);
+                });
+            });
+        });
+    }
+
+    fn composer(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let send = ui.available_width() - 64.0;
+            let field = ui.add(TextEdit::singleline(&mut self.draft)
+                .hint_text("Message")
+                .margin(Margin::symmetric(10, 7))
+                .desired_width(send));
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (ui.add_sized([58.0, 32.0], Button::new(RichText::new("Send").color(BLACK)).fill(WHITE)).clicked() || entered) && !self.draft.trim().is_empty() {
+                self.table.send_chat(&std::mem::take(&mut self.draft));
+                field.request_focus();
+                ui.ctx().request_repaint();
+            }
+        });
+    }
+}

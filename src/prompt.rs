@@ -1,0 +1,346 @@
+//! What an agent is told, and how its answer is read. Every prompt carries the whole game, so an
+//! agent whose session was restarted (after a takeback, say) knows as much as one that was there.
+
+use crate::game::{Game, ILLEGAL, Special, color_name, en_passant_captures, en_passant_square, piece_name};
+use cozy_chess::{Color, File, Rank, Square};
+use std::fmt::Write;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatLine {
+    pub from_human: bool,
+    pub text: String,
+}
+
+const ARROWS: &str = "\nThe spectators see arrows on the board for your ideas. After the commentary, add these two lines:\n\
+     ARROWS: f3e5 c4f7\n\
+     REPLY: d7d5\n\
+     ARROWS has one or two arrows for your own side, each from one square to another: where a piece of yours is aiming \
+     or going next, or what it attacks. REPLY has the move you expect from your opponent now, or at most two that you \
+     are weighing. Both are drawn on the position after your move, so start them on squares where the pieces stand then, \
+     and don't repeat the move itself. Leave a line out if it has nothing worth showing.\n";
+
+/// The first message of a session.
+pub fn briefing(me: Color, opponent: &str, chats: bool, checked: bool, chat: &[ChatLine]) -> String {
+    // Without checking, nothing is said about it: the agent isn't to know.
+    let rule = if checked {
+        "- Every move is checked. An illegal one isn't played: you are told why and asked again.\n"
+    } else {
+        ""
+    };
+    let mut out = format!(
+        "You are playing a game of chess as {} against {opponent}. Acrux Chess keeps the board and passes \
+         the moves between the players.\n\n\
+         How to answer when asked for a move:\n\
+         - End with one line of exactly this form: MOVE: <move>\n\
+         - Write the move in UCI: e2e4 for a normal move or a capture; the king's own two-square step to \
+         castle (e1g1, e1c1, e8g8, e8c8); the capturing pawn's own step for en passant (e5d6); a piece \
+         letter added to promote (e7e8q, or r, b, n). SAN such as Nf3 or O-O is accepted too.\n\
+         - MOVE: resign gives up the game.\n\
+         {rule}\n\
+         Play from your own reading of the position. Don't use tools, run commands, open files or consult a \
+         chess engine: everything you need is in the messages, and tool requests are refused.\n",
+        color_name(me)
+    );
+    out += if chats {
+        "\nYou share a chat with your opponent. Whatever you write outside the MOVE line is shown to them, so \
+         keep it short, don't give away your plans, and leave it out if you have nothing to say.\n"
+    } else {
+        "\nPeople are watching this game. Before the MOVE line, write them a short commentary on your move: two or \
+         three plain sentences on what it does and what you plan next. No headings and no lists of variations. Your \
+         opponent never sees it, so you can speak openly about your plans.\n"
+    };
+    if !chats {
+        out += ARROWS;
+    }
+    if !chat.is_empty() {
+        out += if chats { "\nThe chat so far:\n" } else { "\nWhat you told the spectators so far:\n" };
+        for line in chat {
+            let _ = writeln!(out, "{}: {}", if line.from_human { "Opponent" } else { "You" }, line.text);
+        }
+    }
+    out
+}
+
+/// `explain` asks for the detailed comment of a game without a person. Without `checked` the list of legal moves is left out,
+/// as it would do the checking for the agent, and nothing says so.
+pub fn move_request(game: &Game, me: Color, checked: bool, explain: bool, unanswered: &[String]) -> String {
+    let mut out = format!("It is your move as {}.\n\n{}", color_name(me), describe(game));
+    if checked {
+        let legal: Vec<_> = game.legal().iter().map(|l| format!("{} ({})", l.uci, l.san)).collect();
+        let _ = write!(out, "\nYour legal moves ({}): {}\n", legal.len(), legal.join(", "));
+    }
+    if !unanswered.is_empty() {
+        let _ = write!(out, "\nYour opponent wrote in the chat:\n{}\n", quote(unanswered));
+    }
+    if explain {
+        out += "\nWrite two or three sentences for the spectators first, including your plan. Your opponent won't see them. Then \
+                the ARROWS and REPLY lines, then the move.\n";
+    }
+    out + "\nChoose your move and end with the line MOVE: <move>"
+}
+
+pub fn chat_request(game: &Game, me: Color, unanswered: &[String]) -> String {
+    let state = match game.outcome() {
+        Some(outcome) => format!("The game is over: {}.", outcome.text()),
+        None if game.turn() == me => "The game is paused, so don't move yet.".into(),
+        None => "It is your opponent's move, so don't play one.".into(),
+    };
+    format!(
+        "Your opponent wrote in the chat:\n{}\n\n{state} Answer with just your chat message.\n\n\
+         For reference, the game as it stands:\n{}",
+        quote(unanswered),
+        describe(game)
+    )
+}
+
+/// For the model that speaks as an engine.
+pub fn voice_briefing(engine: &str, side: Color, opponent: &str) -> String {
+    format!(
+        "People are watching a game of chess between {engine}, playing {}, and {opponent}. You are the voice of \
+         {engine}: after each of its moves you comment on it for the audience, in the first person, as if you were \
+         the engine. You don't choose the moves; they have been played already.\n\n\
+         With each move you get the engine's own evaluation and the start of the line it expects. Use them to say in \
+         plain words what the move is for and what you are aiming at. Keep it to three or four sentences. \
+         The line is background for you: talk about ideas (squares, pieces, targets) instead of listing moves, name \
+         at most one coming move, and never write out a sequence. Say who stands better in words, without the \
+         number, and don't mention that you were given an evaluation or a line. Don't claim to have seen anything the line and the position don't show.\n\n\
+         {opponent} doesn't see your comments, so you can speak openly about the plan. Don't use tools. Answer with \
+         the comment and the arrows alone.\n{ARROWS}",
+        color_name(side)
+    )
+}
+
+/// The same voice when a person plays the engine. It isn't told the engine's line or evaluation, so
+/// it can't give them away.
+pub fn voice_chat_briefing(engine: &str, side: Color, chat: &[ChatLine]) -> String {
+    let mut out = format!(
+        "A person is playing chess against {engine}, which has the {} pieces. You are {engine}'s voice in the chat \
+         between the two: you speak in the first person, as if you were the engine. You don't choose the moves; they \
+         have been played already.\n\n\
+         After each of the engine's moves, write one or two friendly sentences about the game so far, and answer \
+         what the person writes. Don't give hints: no plans, threats, evaluations or good moves for either side. If \
+         they sincerely ask what you are, say that you are an AI model speaking for the engine. Don't use tools. \
+         Answer with the chat message alone.\n",
+        color_name(side)
+    );
+    if !chat.is_empty() {
+        out += "\nThe chat so far:\n";
+        for line in chat {
+            let _ = writeln!(out, "{}: {}", if line.from_human { "Opponent" } else { "You" }, line.text);
+        }
+    }
+    out
+}
+
+/// After the engine's move in a game with a person.
+pub fn voice_chat_request(game: &Game, unanswered: &[String]) -> String {
+    let mut out = describe(game);
+    if let Some(outcome) = game.outcome() {
+        let _ = writeln!(out, "The game is over: {}", outcome.text());
+    }
+    if !unanswered.is_empty() {
+        let _ = write!(out, "\nThe person wrote in the chat:\n{}\n", quote(unanswered));
+    }
+    out + "\nWrite your chat message about the move the engine just played."
+}
+
+/// `game` is the game after the engine's move, `line` the numbered moves it expected, its own first.
+pub fn voice_request(game: &Game, evaluation: Option<&str>, line: &str) -> String {
+    let mut out = describe(game);
+    if let Some(evaluation) = evaluation {
+        let _ = writeln!(
+            out,
+            "The engine's evaluation in pawns, plus for White, minus for Black (#n is mate in n): {evaluation}"
+        );
+    }
+    if !line.is_empty() {
+        let _ = writeln!(out, "The start of the line it expects: {line}");
+    }
+    out + "\nComment on the last move as the engine that played it."
+}
+
+pub fn rejection(game: &Game, checked: bool, why: &str) -> String {
+    if !checked {
+        return format!(
+            "That move could not be played. {why}.\n\nThe position is unchanged: {}\n\n\
+             Choose a move and end with the line MOVE: <move>",
+            game.fen()
+        );
+    }
+    let legal: Vec<_> = game.legal().iter().map(|l| l.uci.as_str()).collect();
+    format!(
+        "That move was not played. {why}.\n\nThe position is unchanged: {}\nYour legal moves: {}\n\n\
+         Choose one of them and end with the line MOVE: <move>",
+        game.fen(),
+        legal.join(", ")
+    )
+}
+
+fn quote(lines: &[String]) -> String {
+    lines.iter().flat_map(|l| l.lines()).map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
+}
+
+/// The position and everything about the past that affects which moves and results are possible.
+pub fn describe(game: &Game) -> String {
+    let mut out = String::new();
+    if !game.is_standard_start() {
+        let _ = writeln!(out, "Starting position (FEN): {}", game.start());
+    }
+    // Whether a move was legal isn't told: it would show that they aren't checked.
+    let moves = game.movetext().replace(ILLEGAL, "");
+    let _ = writeln!(out, "Moves so far: {}", if moves.is_empty() { "none" } else { &moves });
+    if let Some(last) = game.moves().last() {
+        let what = match last.special {
+            Special::CastleShort => ", castling kingside".to_owned(),
+            Special::CastleLong => ", castling queenside".to_owned(),
+            Special::EnPassant(taken) => format!(", taking the pawn on {taken} en passant"),
+            Special::Promotion(piece) => {
+                let took = last.captured.map(|c| format!(", taking a {}", piece_name(c))).unwrap_or_default();
+                format!("{took}, promoting to a {}", piece_name(piece))
+            }
+            Special::None => last.captured.map(|c| format!(", taking a {}", piece_name(c))).unwrap_or_default(),
+        };
+        let _ = writeln!(
+            out,
+            "Last move: {} played {} ({} {} to {}{what})",
+            color_name(last.by), last.san, piece_name(last.piece), last.from, last.to
+        );
+    }
+    let _ = write!(out, "FEN: {}\n\n{}\n", game.fen(), diagram(game));
+    let _ = writeln!(out, "To move: {}{}", color_name(game.turn()), if game.in_check() { ", in check" } else { "" });
+    let rights: Vec<_> = Color::ALL
+        .into_iter()
+        .map(|color| {
+            let r = game.board().castle_rights(color);
+            let sides = match (r.short.is_some(), r.long.is_some()) {
+                (true, true) => "kingside and queenside",
+                (true, false) => "kingside only",
+                (false, true) => "queenside only",
+                (false, false) => "none",
+            };
+            format!("{} {sides}", color_name(color))
+        })
+        .collect();
+    let _ = writeln!(out, "Castling rights left: {}", rights.join("; "));
+    match en_passant_square(game) {
+        Some(square) => {
+            let by: Vec<_> = en_passant_captures(game, square).map(|l| l.uci.as_str()).collect();
+            let _ = writeln!(out, "En passant: possible this move only, {}", by.join(" or "));
+        }
+        None => out += "En passant: not possible\n",
+    }
+    let _ = writeln!(
+        out,
+        "Draw counters: {} half-moves without a capture or pawn move (draw at 100); this position has occurred \
+         {} time(s) (draw at 3)",
+        game.board().halfmove_clock(),
+        game.repetitions()
+    );
+    out
+}
+
+fn diagram(game: &Game) -> String {
+    let mut out = String::new();
+    for rank in Rank::ALL.into_iter().rev() {
+        let _ = write!(out, "{rank} ");
+        for file in File::ALL {
+            let square = Square::new(file, rank);
+            let c = game.board().piece_on(square).map_or('.', |piece| {
+                let c: char = piece.into();
+                if game.board().color_on(square) == Some(Color::White) { c.to_ascii_uppercase() } else { c }
+            });
+            let _ = write!(out, " {c}");
+        }
+        out.push('\n');
+    }
+    out + "\n   a b c d e f g h   (capitals are White)\n"
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// The last `MOVE:` line's move. Prose is never searched for one: a move that was only
+    /// considered must not be played.
+    pub mv: Option<String>,
+    pub said: String,
+    /// The `ARROWS:` line, unchecked.
+    pub arrows: Vec<(Square, Square)>,
+    /// The `REPLY:` line: what the opponent may play.
+    pub replies: Vec<(Square, Square)>,
+}
+
+pub fn read_answer(text: &str) -> Answer {
+    let mut mv = None;
+    let mut said = Vec::new();
+    let (mut arrows, mut replies) = (Vec::new(), Vec::new());
+    let read = |list: &str| list.split(|c: char| !c.is_ascii_alphanumeric()).filter_map(arrow).collect();
+    for line in text.lines() {
+        let plain = line.trim().trim_start_matches(['*', '`', '#', '>', '-', ' ']);
+        match plain.get(..5) {
+            Some(head) if head.eq_ignore_ascii_case("move:") => {
+                let value = plain[5..].replace(['*', '`', '<', '>', '"'], "");
+                let value = value.trim();
+                // `MOVE: e2e4 (e4)` names one move twice; "0-0" has no spaces either.
+                mv = value.split([' ', '(']).next().filter(|v| !v.is_empty()).map(str::to_owned);
+            }
+            _ if plain.get(..7).is_some_and(|head| head.eq_ignore_ascii_case("arrows:")) => {
+                arrows = read(&plain[7..]);
+            }
+            _ if plain.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("reply:")) => replies = read(&plain[6..]),
+            _ => said.push(line),
+        }
+    }
+    Answer { mv, said: said.join("\n").trim().trim_end_matches("```").trim().to_owned(), arrows, replies }
+}
+
+fn arrow(text: &str) -> Option<(Square, Square)> {
+    // A fifth letter would be a promotion.
+    Some((text.get(..2)?.parse().ok()?, text.get(2..4)?.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_the_move_line() {
+        for (text, mv, said) in [
+            ("Solid.\n\nMOVE: e2e4", Some("e2e4"), "Solid."),
+            ("**MOVE: O-O**", Some("O-O"), ""),
+            ("`move: e7e8q`", Some("e7e8q"), ""),
+            ("MOVE: d2d4\nNo, better:\nMOVE: g1f3 (Nf3)", Some("g1f3"), "No, better:"),
+            ("I would play e2e4 here", None, "I would play e2e4 here"),
+            ("MOVE:", None, ""),
+            ("żółć", None, "żółć"),
+        ] {
+            assert_eq!(read_answer(text), Answer { mv: mv.map(str::to_owned), said: said.into(), arrows: Vec::new(), replies: Vec::new() }, "{text}");
+        }
+    }
+
+    #[test]
+    fn reads_arrows() {
+        let answer = read_answer("I eye f7.\n**ARROWS:** f3e5, c4f7 (threat) z9a1\nREPLY: `d7d5`\nMOVE: g1f3");
+        assert_eq!((answer.said.as_str(), answer.mv.as_deref()), ("I eye f7.", Some("g1f3")));
+        assert_eq!(answer.arrows, [(Square::F3, Square::E5), (Square::C4, Square::F7)]);
+        assert_eq!(answer.replies, [(Square::D7, Square::D5)]);
+        assert!(briefing(Color::White, "x", false, true, &[]).contains("ARROWS:"));
+        assert!(!briefing(Color::White, "x", true, true, &[]).contains("ARROWS:"), "it would show a person the plan");
+    }
+
+    #[test]
+    fn describes_the_special_rules() {
+        let mut g = Game::default();
+        for m in ["e2e4", "a7a6", "e4e5", "d7d5"] {
+            g.play(m).unwrap();
+        }
+        let text = move_request(&g, Color::White, true, false, &["hi\nthere".into()]);
+        assert!(text.contains("En passant: possible this move only, e5d6"), "{text}");
+        assert!(text.contains("e5d6 (exd6)"));
+        assert!(text.contains("Moves so far: 1. e4 a6 2. e5 d5"));
+        assert!(text.contains("> hi\n> there"));
+        g.play("exd6").unwrap();
+        assert!(describe(&g).contains("taking the pawn on d5 en passant"));
+        g.play("a6a5").unwrap();
+        g.play("e1e2").unwrap();
+        assert!(describe(&g).contains("White none; Black kingside and queenside"));
+    }
+}
