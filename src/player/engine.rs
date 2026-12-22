@@ -1,6 +1,6 @@
 //! UCI engines (Stockfish, Leela, ...), as child processes.
 
-use super::{Ask, Reporter, Say, builtin};
+use super::{Ask, Reporter, Say, builtin, install};
 use crate::game::{Game, Skill, variant};
 use anyhow::{Context, Result, bail};
 use cozy_chess::Color;
@@ -27,12 +27,14 @@ pub struct Found {
     pub path: PathBuf,
 }
 
-/// Engines on PATH, then the ones set up in En Croissant, and the built-in one.
+/// Engines on PATH, the one that this app installed, the ones set up in En Croissant, and the built-in one.
 pub fn discover() -> Vec<Found> {
     let mut out: Vec<Found> = ON_PATH
         .into_iter()
         .filter_map(|bin| Some(Found { name: name_of(Path::new(bin)), path: acrux::orbit::agents::find_on_path(bin)? }))
         .collect();
+    // Its own name, whatever the one on PATH is.
+    out.extend(install::installed().map(|path| Found { name: name_of(&path), path }));
     let list = std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".local/share/org.encroissant.app/engines/engines.json"))
         .and_then(|file| std::fs::read(file).ok())
@@ -60,8 +62,13 @@ pub fn skill(path: &Path) -> Skill {
 
 pub fn name_of(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let mut chars = stem.chars();
-    chars.next().map_or_else(|| "Engine".into(), |c| c.to_uppercase().chain(chars).collect())
+    // `fairy-stockfish` as "Fairy-Stockfish".
+    let parts = stem.split('-').map(|part| {
+        let mut chars = part.chars();
+        chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+    });
+    let name = parts.collect::<Vec<_>>().join("-");
+    if name.is_empty() { "Engine".into() } else { name }
 }
 
 pub(crate) enum Engine {

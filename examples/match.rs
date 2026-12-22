@@ -5,7 +5,7 @@
 //! `--loose` plays illegal moves too, `--voice` has a model speak for the engine.
 //!
 //! A player is `claude`, `codex`, `agy`, `kimi`, `local` (each with an optional `:model`),
-//! `engine` (the first one found) or `me=e2e4,g1f3` (scripted moves for a person).
+//! `engine` (the first one found, or `engine:fairy` by a part of its name) or `me=e2e4,g1f3` (scripted moves for a person).
 
 use acrux::orbit::backend::BackendKind;
 use acrux_chess::game::Game;
@@ -20,8 +20,9 @@ fn seat(text: &str, script: &mut Vec<String>) -> Seat {
         script.extend(moves.split(',').rev().map(str::to_owned));
         return Seat::Human;
     }
-    if text == "engine" {
-        let found = engine::discover().into_iter().next().expect("no engine found");
+    if let Some(name) = text.strip_prefix("engine") {
+        let name = name.trim_start_matches(':').to_lowercase();
+        let found = engine::discover().into_iter().find(|e| e.name.to_lowercase().contains(&name)).expect("no engine found");
         return Seat::Engine { name: found.name, path: found.path, millis: 100, elo: None };
     }
     // `claude:claude-haiku-5-5@low` sets the effort too.

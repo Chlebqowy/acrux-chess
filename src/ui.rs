@@ -16,6 +16,7 @@ mod art;
 pub mod board;
 mod chat;
 mod end;
+mod install;
 pub mod look;
 mod review;
 mod seats;
@@ -66,6 +67,7 @@ pub struct ChessApp {
     styles: [String; 2],
     /// An engine picked in the file dialog, for this side.
     picked: (mpsc::Sender<Picked>, mpsc::Receiver<Picked>),
+    install: install::Install,
 }
 
 impl ChessApp {
@@ -125,6 +127,7 @@ impl ChessApp {
             dismissed: Vec::new(),
             styles: Default::default(),
             picked: mpsc::channel(),
+            install: install::Install::default(),
         })
     }
 
@@ -398,10 +401,9 @@ impl ChessApp {
         while let Ok((side, path)) = self.picked.1.try_recv() {
             let found = engine::Found { name: engine::name_of(&path), path };
             self.seat_player(side, engine_seat(&found));
-            if !self.engines.contains(&found) {
-                self.engines.push(found);
-            }
+            self.add_engine(found);
         }
+        self.follow_install();
         if self.track_usage {
             self.watch_usage();
         }

@@ -155,6 +155,9 @@ impl ChessApp {
                         None => "Of the engines, Fairy-Stockfish and the built-in one can play this.",
                         Some(_) => "Of the engines, only the built-in one can play this.",
                     });
+                    if game.beyond(Skill::Fairy).is_none() {
+                        self.install_button(ui);
+                    }
                 }
             }
             Err(why) => drop(ui.colored_label(ui.visuals().warn_fg_color, why)),

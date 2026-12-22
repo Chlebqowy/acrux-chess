@@ -169,7 +169,7 @@ impl ChessApp {
         }
     }
 
-    fn player_menu(&self, ui: &mut Ui, side: Color, seat: &mut Seat) -> egui::Response {
+    fn player_menu(&mut self, ui: &mut Ui, side: Color, seat: &mut Seat) -> egui::Response {
         let shown = match &*seat {
             Seat::Human => "You".to_owned(),
             Seat::Agent { kind, .. } => kind.label().to_owned(),
@@ -197,6 +197,7 @@ impl ChessApp {
                     *seat = engine_seat(found);
                 }
             }
+            self.install_button(ui);
             if ui.button("Add a UCI engine…").clicked() {
                 let (tx, ctx) = (self.picked.0.clone(), ui.ctx().clone());
                 std::thread::spawn(move || {

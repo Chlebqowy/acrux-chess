@@ -45,6 +45,10 @@ and straight lines of steps like a rook's, bishop's or knight's, the same to the
 tested against the app's own. Only it gives out brilliant and great moves in fairy games. Ways that turn a corner and
 can be blocked, longer leaps and checkers are left to the built-in engine.
 
+Its button in the player menus, and beside set-ups it can play, installs it: it fetches the official Linux build (x86-64, 2.3 MB,
+GPL-3.0) from the project's releases into `~/.local/state/acrux-chess/engines`, and keeps it only if its checksum is the
+one this app was tested with. On other computers, add a build of your own whose file name contains "fairy".
+
 **The built-in engine** plays by the app's own rules, so it can take part in any game: with whatever piece you draw, with
 checkers, or with forty queens. It looks about seven moves ahead in a second and is much weaker than Stockfish. It also
 reviews the games that no other engine can follow, but only roughly, so it never calls a move brilliant or great.

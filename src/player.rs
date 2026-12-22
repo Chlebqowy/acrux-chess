@@ -12,6 +12,7 @@ use tokio::runtime::Runtime;
 pub mod agent;
 pub mod builtin;
 pub mod engine;
+pub mod install;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Seat {

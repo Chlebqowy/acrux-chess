@@ -601,3 +601,18 @@ fn blended_voices_are_kept() {
     assert_eq!(h.state().as_ref().unwrap().speech.voices, wanted.voices);
     assert_eq!(Settings::load(&path), wanted);
 }
+
+#[test]
+fn offers_to_install_an_engine_for_fairy_pieces() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_pieces(dir.path().join("fairy.json"));
+    click(&mut h, &["Pieces", "New piece", "Knook", "Set-ups", "White Knook", "a1 White rook"]);
+    assert!(h.query_by_label("Install Fairy-Stockfish").is_some());
+    shot(&mut h, "install");
+    // It couldn't play this one.
+    h.state_mut().as_mut().unwrap().workshop.library.add_checkers().unwrap();
+    h.run_steps(3);
+    click(&mut h, &["White Checker", "b2 White pawn"]);
+    assert!(h.query_by_label("Install Fairy-Stockfish").is_none());
+}
