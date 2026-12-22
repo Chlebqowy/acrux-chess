@@ -36,7 +36,9 @@ impl ChessApp {
             }
         }
         if let End::Soon(at) = self.end {
-            if now >= at {
+            if now >= at && self.board.celebrating() {
+                // Its frames come anyway.
+            } else if now >= at {
                 self.end = End::Shown;
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));

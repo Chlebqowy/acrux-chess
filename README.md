@@ -107,7 +107,8 @@ also speak to each other: those messages are marked "to White" or "to Black", wh
 and you.
 
 **Animations.** Pieces slide to their squares, also when a move is taken back and when you step through a review. A piece
-you drag yourself is simply where you drop it.
+you drag yourself is simply where you drop it. In a review, a great move gets a pulse of light, and a brilliant one a
+show of its own.
 
 **Idea arrows.** In games without a person, each agent (and the engine's voice) can add up to two arrows for its
 ideas: white for White, charcoal for Black, fainter once the opponent has replied. Dashed arrows are

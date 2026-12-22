@@ -4,6 +4,7 @@
 use crate::game::{Board, Game, Piece, color_name};
 use super::look::{OUTLINE, WHITE};
 use super::art::paint_piece;
+use super::effects;
 use super::motion::Motion;
 use crate::review::Verdict;
 use crate::table::Arrow;
@@ -73,6 +74,10 @@ pub struct BoardView {
     /// The move just made by dragging.
     dropped: Option<(Square, Square)>,
     motion: Motion,
+    /// The badge shown, and since when.
+    stuck: Option<(usize, Square, Verdict, f64)>,
+    /// Its animation is running.
+    celebrating: bool,
     /// A pawn move waiting for its promotion piece.
     promoting: Option<(Square, Square)>,
     /// Arrows; a circle is one that ends where it starts.
@@ -105,6 +110,31 @@ impl BoardView {
     /// Whether pieces are on their way.
     pub fn animating(&self) -> bool {
         self.motion.moving()
+    }
+
+    /// Whether a badge has just been stuck on.
+    pub fn celebrating(&self) -> bool {
+        self.celebrating
+    }
+
+    /// The badge and how many seconds it has been there. It is stuck on once the piece has arrived.
+    fn badge(&mut self, ui: &Ui, ply: usize) -> Option<(Square, Verdict, f32)> {
+        let Some((square, verdict)) = self.notes.badge.filter(|_| !self.motion.moving()) else {
+            (self.stuck, self.celebrating) = (None, false);
+            return None;
+        };
+        let now = ui.input(|i| i.time);
+        let since = match self.stuck {
+            Some((p, s, v, since)) if (p, s, v) == (ply, square, verdict) => since,
+            _ => now,
+        };
+        self.stuck = Some((ply, square, verdict, since));
+        let t = (now - since) as f32;
+        self.celebrating = t < effects::length(verdict);
+        if self.celebrating {
+            ui.ctx().request_repaint();
+        }
+        Some((square, verdict, t.min(effects::length(verdict))))
     }
 
     pub fn marks(&self) -> &[(Square, Square)] {
@@ -210,9 +240,19 @@ impl BoardView {
             self.picked = None;
         }
 
+        let badge = self.badge(ui, game.moves().len());
         let painter = ui.painter();
         self.paint(painter, game, cell, &rect_of);
         self.motion.paint(painter, game.board(), &rect_of);
+        if let Some((square, verdict, t)) = badge.filter(|_| self.celebrating) {
+            let rect = rect_of(square);
+            effects::below(painter, board, rect, (cell * 0.12).round(), verdict, t);
+            let held = self.dragging && self.picked == Some(square);
+            if let Some((piece, color)) = game.board().on(square).filter(|_| !held) {
+                let size = rect.size() * effects::piece(verdict, t);
+                paint_piece(painter, Rect::from_center_size(rect.center(), size), piece, color, game.board().kinds());
+            }
+        }
         // An arrow may start where the one before it ended, so each side's plan is followed in order.
         let mut plans: [Vec<(Square, Square)>; 2] = Default::default();
         let way = |before: &[(Square, Square)], from: Square, to: Square| -> Vec<Pos2> {
@@ -237,16 +277,21 @@ impl BoardView {
         for (n, (from, to)) in marks.iter().enumerate() {
             paint_mark(painter, &way(&marks[..n], *from, *to), cell, MARK, 0.92, false);
         }
-        // It is stuck on once the piece has arrived.
-        if let Some((square, verdict)) = self.notes.badge.filter(|_| !self.motion.moving()) {
+        if let Some((square, verdict, t)) = badge {
+            if self.celebrating {
+                effects::above(painter, rect_of(square), verdict, t);
+            }
             // On the corner, like chess.com's, but never cut off at the board's edge.
             let corner = rect_of(square).right_top();
             let radius = cell * 0.21;
             let inside = board.shrink(radius * 0.8);
             let center = inside.clamp(corner + vec2(-cell * 0.06, cell * 0.06));
-            let radius = radius * super::tiles::pop(ui, game.moves().len(), verdict);
+            let (size, opacity) = effects::badge(verdict, t);
+            let radius = radius * size;
+            let mut painter = painter.clone();
+            painter.multiply_opacity(opacity);
             painter.circle_filled(center + vec2(0.0, radius * 0.1), radius * 1.04, Color32::from_black_alpha(70));
-            super::tiles::sign(painter, center, radius, verdict);
+            super::tiles::sign(&painter, center, radius, verdict);
         }
         if self.dragging
             && let (Some(from), Some(pos)) = (self.picked, ui.ctx().pointer_latest_pos())

@@ -65,25 +65,6 @@ pub(super) fn sign(painter: &Painter, center: Pos2, radius: f32, verdict: Verdic
     }
 }
 
-/// The size of the board's badge just now, as a share: it grows quickly when a verdict arrives.
-/// Never near zero, which egui's text can't draw.
-pub(super) fn pop(ui: &Ui, ply: usize, verdict: Verdict) -> f32 {
-    const SECONDS: f64 = 0.18;
-    let now = ui.input(|i| i.time);
-    let began = ui.data_mut(|d| {
-        let kept = d.get_temp_mut_or_insert_with(Id::unique("verdict-pop"), || (ply, verdict, now));
-        if (kept.0, kept.1) != (ply, verdict) {
-            *kept = (ply, verdict, now);
-        }
-        kept.2
-    });
-    let t = ((now - began) / SECONDS).clamp(0.0, 1.0) as f32;
-    if t < 1.0 {
-        ui.ctx().request_repaint();
-    }
-    0.6 + 0.4 * egui::emath::easing::cubic_out(t)
-}
-
 /// "12. Nxe5 is brilliant" with its sign and the evaluation; below, what would have been better or
 /// the opening's name.
 pub(super) fn banner(ui: &mut Ui, review: &Review, ply: usize, height: f32) {

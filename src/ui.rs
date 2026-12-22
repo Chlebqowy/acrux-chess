@@ -15,6 +15,7 @@ use std::sync::{Arc, mpsc};
 mod art;
 pub mod board;
 mod chat;
+mod effects;
 mod end;
 mod install;
 pub mod look;

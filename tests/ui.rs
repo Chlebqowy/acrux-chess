@@ -746,3 +746,43 @@ fn pieces_slide_to_their_squares() {
     assert_eq!(game(&h).movetext(), "1. e4");
     assert!(!h.state().as_ref().unwrap().board.animating());
 }
+
+#[test]
+fn great_and_brilliant_moves_are_celebrated() {
+    use acrux_chess::{review::Verdict, ui::board::BoardView};
+    for (verdict, seconds) in [(Verdict::Great, 0.85), (Verdict::Brilliant, 1.9), (Verdict::Best, 0.18)] {
+        let mut game = Game::from_fen("r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6").unwrap();
+        let mut fonts = false;
+        let mut h = Harness::builder().with_size([640.0, 640.0]).with_step_dt(0.05).build_ui_state(
+            move |ui, view: &mut BoardView| {
+                if !std::mem::replace(&mut fonts, true) {
+                    // They are there from the next frame on.
+                    return acrux_chess::ui::look::install(ui.ctx());
+                }
+                view.notes.badge = (!game.moves().is_empty()).then_some((cozy_chess::Square::F7, verdict));
+                view.show(ui, &game, false);
+                if game.moves().is_empty() {
+                    game.play("g5f7").unwrap();
+                }
+            },
+            BoardView::default(),
+        );
+        // First the piece slides.
+        while h.state().animating() || !h.state().celebrating() {
+            assert!(!h.state().celebrating());
+            h.run_steps(1);
+        }
+        let mut frames = 0;
+        while h.state().celebrating() {
+            if let Some(folder) = std::env::var_os("SHOTS").filter(|_| frames % 3 == 2) {
+                h.render().unwrap().save(std::path::Path::new(&folder).join(format!("{verdict:?}-{frames:02}.png"))).unwrap();
+            }
+            frames += 1;
+            assert!(frames < 60);
+            h.run_steps(1);
+        }
+        assert!((frames as f32 * 0.05 - seconds).abs() < 0.11, "{verdict:?}: {frames} frames");
+        h.run_steps(5);
+        assert!(!h.state().celebrating(), "only once");
+    }
+}
