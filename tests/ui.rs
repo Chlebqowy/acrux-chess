@@ -616,3 +616,42 @@ fn offers_to_install_an_engine_for_fairy_pieces() {
     click(&mut h, &["White Checker", "b2 White pawn"]);
     assert!(h.query_by_label("Install Fairy-Stockfish").is_none());
 }
+
+/// With the real voices, if Kokoro is installed.
+#[test]
+fn changes_voices_in_the_menu() {
+    if acrux_chess::speech::discover().is_none() {
+        eprintln!("skipped: no Kokoro installed");
+        return;
+    }
+    let mut h = window(Seat::Human, Seat::Human);
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().set_speech(&ctx, true);
+    h.run_steps(3);
+    click(&mut h, &["Speech"]);
+    let voices = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().speech.voices.clone().map(|b| b.0);
+    let names = |blend: &[(String, f32)]| blend.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    // The list is there once the model is loaded.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let black = h.get_by_label_contains("George, British, male").rect().center();
+    let list = h.get_by_label_contains("Fenrir, American, male").rect().center();
+    h.hover_at(list);
+    while h.query_by_label("Heart, American, female").is_none() {
+        assert!(std::time::Instant::now() < limit, "{:?}", h.state().as_ref().unwrap().speech.trouble());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(2);
+    }
+    shot(&mut h, "voices");
+    click(&mut h, &["Heart, American, female"]);
+    assert_eq!(names(&voices(&h)[0]), ["af_heart"]);
+    // The menu is still open, for Black's voice and a blend.
+    h.hover_at(black);
+    h.run_steps(20);
+    h.run_steps(20);
+    click(&mut h, &["Nova, American, female"]);
+    assert_eq!(names(&voices(&h)[1]), ["af_nova"]);
+    click(&mut h, &["Blend White's voice"]);
+    assert_eq!(voices(&h)[0].len(), 2);
+    shot(&mut h, "voices-blend");
+    assert!(h.query_by_label("Read comments aloud").is_some());
+}

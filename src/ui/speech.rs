@@ -7,8 +7,9 @@ use crate::save::Settings;
 use crate::speech::{Blend, Kokoro, Speaker, Style, discover, with_names};
 use crate::table::EntryKind;
 use cozy_chess::Color;
-use egui::containers::menu::MenuButton;
-use egui::{Button, Checkbox, ComboBox, Slider, Ui};
+use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton};
+use egui::scroll_area::ScrollBarVisibility;
+use egui::{Button, Checkbox, PopupCloseBehavior, ScrollArea, Slider, Ui};
 use std::sync::Arc;
 
 pub struct Speech {
@@ -100,8 +101,9 @@ impl ChessApp {
     }
 
     pub(super) fn speech_menu(&mut self, ui: &mut Ui, size: egui::Vec2) {
-        let title = if self.speech.on { "Speech: on" } else { "Speech" };
-        MenuButton::from_button(Button::new(title).min_size(size)).ui(ui, |ui| {
+        // It stays open while voices are picked and sliders moved.
+        let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        MenuButton::from_button(Button::new("Speech").selected(self.speech.on).min_size(size)).config(config).ui(ui, |ui| {
             let mut on = self.speech.on;
             ui.add_enabled(self.speech.kokoro.is_some(), Checkbox::new(&mut on, "Read comments aloud"))
                 .on_hover_text("With Kokoro, on this computer")
@@ -135,17 +137,21 @@ fn blend_menu(ui: &mut Ui, side: Color, blend: &mut Blend, known: &[String], on:
         let (voice, share) = &mut blend.0[n];
         ui.horizontal(|ui| {
             let title = if n == 0 { color_name(side) } else { "with" };
-            let label = ui.add_sized([38.0, 20.0], egui::Label::new(title));
-            let menu = ComboBox::from_id_salt(("speech", side as usize, n)).selected_text(title_of(voice)).width(190.0);
-            let menu = menu.show_ui(ui, |ui| {
+            ui.add_sized([38.0, 20.0], egui::Label::new(title));
+            // Not a ComboBox: only one popup can be open, so its list would close this menu.
+            let button = Button::new(title_of(voice)).right_text(SubMenuButton::arrow_atom(None)).min_size(egui::vec2(190.0, 0.0));
+            SubMenuButton::from_button(button).ui(ui, |ui| {
+                // It may have opened small, while the voices were loading.
+                ui.set_min_width(200.0);
                 if known.is_empty() {
                     ui.weak(if on { "Loading…" } else { "Turn speech on to see the voices" });
                 }
-                for name in known {
-                    ui.selectable_value(voice, name.clone(), title_of(name));
-                }
+                ScrollArea::vertical().scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible).min_scrolled_height(320.0).max_height(320.0).show(ui, |ui| {
+                    for name in known {
+                        ui.selectable_value(voice, name.clone(), title_of(name));
+                    }
+                });
             });
-            menu.response.labelled_by(label.id);
             if several {
                 ui.spacing_mut().slider_width = 80.0;
                 ui.add(Slider::new(share, 0.0..=1.0).show_value(false)).on_hover_text("How much of this voice is heard");
