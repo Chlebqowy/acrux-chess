@@ -1096,3 +1096,47 @@ fn the_history_shows_nothing_that_came_later() {
     h.run_steps(4);
     assert!(h.query_by_label("First.").is_some() && h.query_by_label("Second.").is_none());
 }
+
+#[test]
+fn middle_clicks_highlight_squares() {
+    use cozy_chess::Square;
+    let mut h = window(Seat::Human, Seat::Human);
+    let middle = |h: &mut Harness<'_, Option<ChessApp>>, label: &str| {
+        let pos = h.get_by_label(label).rect().center();
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Default::default() });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+    };
+    let lit = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().board.lit().to_vec();
+    middle(&mut h, "e4");
+    middle(&mut h, "d2 White pawn");
+    assert_eq!((lit(&h), game(&h).moves().len()), (vec![Square::E4, Square::D2], 0));
+    middle(&mut h, "e4");
+    assert_eq!(lit(&h), [Square::D2]);
+    // Held down it takes every square on the way, however quick the hand, and from a highlighted one it clears.
+    for count in [5, 0] {
+        let [from, to] = ["b4", "f4"].map(|s| h.get_by_label(s).rect().center());
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Default::default() };
+        for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to), button(to, false)] {
+            h.event(event);
+            h.run_steps(1);
+        }
+        h.run_steps(1);
+        assert_eq!(lit(&h).len(), 1 + count, "{:?}", lit(&h));
+        if count > 0 {
+            shot(&mut h, "highlight");
+        }
+    }
+    click(&mut h, &["a5"]);
+    assert!(lit(&h).is_empty());
+    // In the history too, and gone with the position.
+    click(&mut h, &["e2 White pawn", "e4", "History"]);
+    middle(&mut h, "d5");
+    assert_eq!(lit(&h), [Square::D5]);
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(lit(&h).is_empty());
+}

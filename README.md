@@ -22,7 +22,7 @@ cargo run --example match -- engine claude 10    # without a window
 * **Chat** appears when a person plays an agent. It shares the agent's session with the game.
 
 
-Right-drag draws an arrow and right-click circles a square; repeat to remove one, left-click to clear all.
+Right-drag draws an arrow and right-click circles a square, middle-click highlights it (hold and drag for several); repeat to remove one, left-click to clear all.
 "Arrows" sets how a knight's arrow goes: 2 squares then 1, 1 then 2, or straight. With
 "Snap to legal moves", an arrow drawn from a piece ends on the nearest square it can go to. The app remembers both.
 

@@ -1,5 +1,5 @@
 //! The board: click a piece and its target, or drag it. The right button draws: drag for an arrow,
-//! click for a circle, again to remove it. A left click or a move clears the drawings.
+//! click for a circle, again to remove it. The middle button highlights squares, held down for several. A left click or a move clears the drawings.
 
 use crate::game::{Board, Game, Outcome, Piece, color_name};
 use super::look::{OUTLINE, WHITE};
@@ -85,6 +85,10 @@ pub struct BoardView {
     promoting: Option<(Square, Square)>,
     /// Arrows; a circle is one that ends where it starts.
     marks: Vec<(Square, Square)>,
+    /// Squares coloured by hand.
+    lit: Vec<Square>,
+    /// The middle button is held, and colours squares or clears them.
+    lighting: Option<bool>,
     /// Where the arrow being drawn starts.
     drawing: Option<Square>,
     /// The position the marks belong to.
@@ -147,6 +151,18 @@ impl BoardView {
         &self.marks
     }
 
+    /// The squares that were highlighted.
+    pub fn lit(&self) -> &[Square] {
+        &self.lit
+    }
+
+    fn light(&mut self, square: Square, on: bool) {
+        self.lit.retain(|s| *s != square);
+        if on {
+            self.lit.push(square);
+        }
+    }
+
     fn toggle_mark(&mut self, from: Square, to: Square) {
         let before = self.marks.len();
         self.marks.retain(|m| *m != (from, to));
@@ -163,6 +179,7 @@ impl BoardView {
         let fen = game.fen();
         if self.marked != fen {
             self.marks.clear();
+            self.lit.clear();
             self.marked = fen;
             self.rejected = None;
             self.status_started = None;
@@ -190,6 +207,23 @@ impl BoardView {
             Some(if snap && under != from { nearest().unwrap_or(under) } else { under })
         };
 
+        let middle = ui.input(|i| {
+            let p = &i.pointer;
+            (p.button_pressed(PointerButton::Middle), p.button_down(PointerButton::Middle), p.latest_pos(), p.delta())
+        });
+        if let (Some(on), Some(pos)) = (self.lighting, middle.2) {
+            // A quick hand skips squares from one frame to the next.
+            let steps = (middle.3.length() / cell * 4.0).ceil().max(1.0);
+            for n in 0..=steps as usize {
+                if let Some(square) = square_at(pos - middle.3 * (n as f32 / steps)) {
+                    self.light(square, on);
+                }
+            }
+        }
+        if !middle.1 {
+            self.lighting = None;
+        }
+
         let (mut target, mut by_drag) = (None, false);
         for square in Square::ALL {
             let mine = active && self.promoting.is_none() && game.board().color_on(square) == Some(game.turn());
@@ -202,6 +236,11 @@ impl BoardView {
             if response.secondary_clicked() {
                 self.toggle_mark(square, square);
             }
+            if middle.0 && response.contains_pointer() {
+                let on = !self.lit.contains(&square);
+                self.lighting = Some(on);
+                self.light(square, on);
+            }
             if response.drag_started_by(PointerButton::Secondary) {
                 self.drawing = Some(square);
             }
@@ -213,6 +252,7 @@ impl BoardView {
             }
             if response.clicked() || response.drag_started_by(PointerButton::Primary) {
                 self.marks.clear();
+                self.lit.clear();
                 self.rejected = None;
             }
             if response.drag_started_by(PointerButton::Primary) && mine {
@@ -384,6 +424,9 @@ impl BoardView {
             if last.is_some_and(|m| m.from == square || m.to == square) {
                 let tint = self.notes.badge.map_or(LAST, |(_, v)| super::review::color(v).gamma_multiply(0.55));
                 painter.rect_filled(rect, corners, tint);
+            }
+            if self.lit.contains(&square) {
+                painter.rect_filled(rect, corners, MARK.gamma_multiply(0.7));
             }
             if self.picked == Some(square) {
                 painter.rect_filled(rect, corners, PICKED);
