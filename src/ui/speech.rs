@@ -146,6 +146,8 @@ fn blend_menu(ui: &mut Ui, side: Color, blend: &mut Blend, known: &[String], on:
                 if known.is_empty() {
                     ui.weak(if on { "Loading…" } else { "Turn speech on to see the voices" });
                 }
+                // Shows that there are more than fit.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                 ScrollArea::vertical().scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible).min_scrolled_height(320.0).max_height(320.0).show(ui, |ui| {
                     for name in known {
                         ui.selectable_value(voice, name.clone(), title_of(name));
