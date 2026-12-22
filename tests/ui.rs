@@ -362,3 +362,29 @@ fn an_unfinished_game_survives_closing_the_window() {
     click(&mut h, &["e7 Black pawn", "e5", "New game"]);
     assert!(!path.exists());
 }
+
+#[test]
+fn knights_arrows_are_a_setting() {
+    use acrux_chess::ui::board::Knight;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let knight = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().board.knight;
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_settings(path.clone());
+    assert_eq!(knight(&h), Knight::LongFirst);
+    for way in Knight::ALL {
+        click(&mut h, &["Arrows", way.name()]);
+        assert_eq!(knight(&h), way);
+        shot(&mut h, &format!("knight-menu-{way:?}"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        for (from, to) in [("g1 White knight", "f3"), ("b8 Black knight", "d7 Black pawn"), ("f1 White bishop", "b5")] {
+            drag(&mut h, egui::PointerButton::Secondary, from, to);
+        }
+        shot(&mut h, &format!("knight-{way:?}"));
+        click(&mut h, &["a5"]);
+    }
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_settings(path);
+    assert_eq!(knight(&h), Knight::Diagonal);
+}

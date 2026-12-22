@@ -1,8 +1,9 @@
-//! The unfinished game on disk, so that closing the window doesn't lose it.
+//! The unfinished game on disk, so that closing the window doesn't lose it, and the settings.
 
 use crate::game::Game;
 use crate::player::Seat;
 use crate::table::{Arrow, Entry, EntryKind, Table, Voice};
+use crate::ui::board::Knight;
 use cozy_chess::Color;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,34 @@ pub fn state_dir() -> Option<PathBuf> {
         Some(PathBuf::from(home).join(".local/state"))
     })?;
     Some(base.join("acrux-chess"))
+}
+
+/// What the user prefers, whatever the game.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub knight: Knight,
+}
+
+impl Settings {
+    /// The usual ones if there are none, or they can't be read.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        replace(path, &serde_json::to_string(self)?)
+    }
+}
+
+/// Never leaves half a file, even if the computer stops in between.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let new = path.with_extension("json.tmp");
+    std::fs::write(&new, text)?;
+    std::fs::rename(new, path)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -192,13 +221,7 @@ fn write(path: &Path, table: &Table) -> std::io::Result<()> {
         stepping: table.stepping,
         log: table.log().iter().map(SavedEntry::from).collect(),
     };
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    // Never half a file, even if the computer stops in between.
-    let new = path.with_extension("json.tmp");
-    std::fs::write(&new, serde_json::to_string(&saved)?)?;
-    std::fs::rename(new, path)
+    replace(path, &serde_json::to_string(&saved)?)
 }
 
 #[cfg(test)]

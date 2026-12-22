@@ -23,8 +23,45 @@ const MARK: Color32 = Color32::from_rgb(0xf2, 0xa6, 0x3c);
 const DARK_IDEA: Color32 = Color32::from_rgb(0x3d, 0x41, 0x49);
 const CHECK: Color32 = Color32::from_rgba_premultiplied(0xa8, 0x3c, 0x3c, 0xb8);
 
+/// How a knight's arrow gets to its square.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Knight {
+    #[default]
+    LongFirst,
+    ShortFirst,
+    Diagonal,
+}
+
+impl Knight {
+    pub const ALL: [Self; 3] = [Self::LongFirst, Self::ShortFirst, Self::Diagonal];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LongFirst => "2 squares, then 1",
+            Self::ShortFirst => "1 square, then 2",
+            Self::Diagonal => "Diagonal",
+        }
+    }
+
+    /// Where the arrow turns, if it is a knight's and not to be straight.
+    fn turn(self, from: Pos2, to: Pos2, cell: f32) -> Option<Pos2> {
+        let steps = ((to - from) / cell).round().abs();
+        let upright = match (steps.x as i32, steps.y as i32) {
+            (1, 2) => true,
+            (2, 1) => false,
+            _ => return None,
+        };
+        match self {
+            Self::Diagonal => None,
+            _ if upright == (self == Self::LongFirst) => Some(pos2(from.x, to.y)),
+            _ => Some(pos2(to.x, from.y)),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BoardView {
+    pub knight: Knight,
     /// Where the squares were drawn last.
     pub(super) squares: Option<Rect>,
     pub flipped: bool,
@@ -152,15 +189,15 @@ impl BoardView {
         for (idea, fresh) in &self.notes.ideas {
             let color = if idea.side == Color::White { WHITE } else { DARK_IDEA };
             let paint = if idea.reply { paint_dashed } else { paint_mark };
-            paint(painter, rect_of(idea.from), rect_of(idea.to), color, if *fresh { 0.92 } else { 0.4 });
+            paint(painter, self.knight, rect_of(idea.from), rect_of(idea.to), color, if *fresh { 0.92 } else { 0.4 });
         }
         if let Some((from, to)) = self.notes.better {
-            paint_mark(painter, rect_of(from), rect_of(to), super::review::color(Verdict::Best), 0.92);
+            paint_mark(painter, self.knight, rect_of(from), rect_of(to), super::review::color(Verdict::Best), 0.92);
         }
         let pointer = ui.ctx().pointer_latest_pos().and_then(square_at);
         let draft = self.drawing.zip(pointer);
         for (from, to) in self.marks.iter().copied().chain(draft) {
-            paint_mark(painter, rect_of(from), rect_of(to), MARK, 0.92);
+            paint_mark(painter, self.knight, rect_of(from), rect_of(to), MARK, 0.92);
         }
         if let Some((square, verdict)) = self.notes.badge {
             // On the corner, like chess.com's, but never cut off at the board's edge.
@@ -252,7 +289,7 @@ fn label(game: &Game, square: Square) -> String {
 const EDGE: f32 = 0.053;
 
 /// An arrow, or a ring if it ends where it starts: rounded, and outlined like the pieces.
-fn paint_mark(painter: &Painter, from: Rect, to: Rect, color: Color32, opacity: f32) {
+fn paint_mark(painter: &Painter, knight: Knight, from: Rect, to: Rect, color: Color32, opacity: f32) {
     let mut painter = painter.clone();
     painter.multiply_opacity(opacity);
     let cell = from.width();
@@ -266,16 +303,16 @@ fn paint_mark(painter: &Painter, from: Rect, to: Rect, color: Color32, opacity: 
         }
         return;
     }
-    paint_shape(&painter, rounded(&arrow(from.center(), to.center(), cell)), color, line);
+    paint_shape(&painter, rounded(&arrow(knight, from.center(), to.center(), cell)), color, line);
 }
 
 /// The same arrow with a broken shaft: a move that is only expected.
-fn paint_dashed(painter: &Painter, from: Rect, to: Rect, color: Color32, opacity: f32) {
+fn paint_dashed(painter: &Painter, knight: Knight, from: Rect, to: Rect, color: Color32, opacity: f32) {
     let mut painter = painter.clone();
     painter.multiply_opacity(opacity);
     let cell = from.width();
     let line = Stroke::new((cell * EDGE).max(1.0), OUTLINE);
-    for shape in dashed(from.center(), to.center(), cell) {
+    for shape in dashed(knight, from.center(), to.center(), cell) {
         paint_shape(&painter, rounded(&shape), color, line);
     }
 }
@@ -292,21 +329,11 @@ fn paint_shape(painter: &Painter, shape: Vec<Pos2>, color: Color32, line: Stroke
     painter.add(egui::Shape::closed_line(shape, line));
 }
 
-/// Where a knight's arrow turns: it goes its long way first.
-fn turn(from: Pos2, to: Pos2, cell: f32) -> Option<Pos2> {
-    let steps = ((to - from) / cell).round().abs();
-    match (steps.x as i32, steps.y as i32) {
-        (1, 2) => Some(pos2(from.x, to.y)),
-        (2, 1) => Some(pos2(to.x, from.y)),
-        _ => None,
-    }
-}
-
 /// The dashes of an arrow and its head, as corners like those of [`arrow`].
-fn dashed(from: Pos2, to: Pos2, cell: f32) -> Vec<Vec<(Pos2, f32)>> {
+fn dashed(knight: Knight, from: Pos2, to: Pos2, cell: f32) -> Vec<Vec<(Pos2, f32)>> {
     let (half, wing, head) = (cell * 0.085, cell * 0.21, cell * 0.33);
     let (long, gap) = (cell * 0.24, cell * 0.12);
-    let corner = turn(from, to, cell);
+    let corner = knight.turn(from, to, cell);
     let last = (to - corner.unwrap_or(from)).normalized();
     let first = (corner.unwrap_or(to) - from).normalized();
     let (tail, neck) = (from + first * cell * 0.34, to - last * head);
@@ -335,9 +362,9 @@ fn dashed(from: Pos2, to: Pos2, cell: f32) -> Vec<Vec<(Pos2, f32)>> {
 }
 
 /// The corners of an arrow, each with how far it is rounded off.
-fn arrow(from: Pos2, to: Pos2, cell: f32) -> Vec<(Pos2, f32)> {
+fn arrow(knight: Knight, from: Pos2, to: Pos2, cell: f32) -> Vec<(Pos2, f32)> {
     let (half, wing, head) = (cell * 0.085, cell * 0.21, cell * 0.33);
-    let corner = turn(from, to, cell);
+    let corner = knight.turn(from, to, cell);
     let first = (corner.unwrap_or(to) - from).normalized();
     let last = (to - corner.unwrap_or(from)).normalized();
     let (a, b) = (first.rot90(), last.rot90());
@@ -463,9 +490,24 @@ mod tests {
         let knight = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)];
         for (x, y) in [(1, 0), (0, -1), (3, 3), (-7, 7), (0, 7)].into_iter().chain(knight) {
             let from = pos2(400.0, 400.0);
-            let shape = rounded(&arrow(from, from + vec2(x as f32, y as f32) * 80.0, 80.0));
-            let filled: f32 = triangles(&shape).iter().map(|t| size(&t.map(|n| shape[n as usize]))).sum();
-            assert!((filled - size(&shape)).abs() < 1.0, "{x} {y}: {filled} instead of {}", size(&shape));
+            for way in Knight::ALL {
+                let shape = rounded(&arrow(way, from, from + vec2(x as f32, y as f32) * 80.0, 80.0));
+                let filled: f32 = triangles(&shape).iter().map(|t| size(&t.map(|n| shape[n as usize]))).sum();
+                assert!((filled - size(&shape)).abs() < 1.0, "{way:?} {x} {y}: {filled} instead of {}", size(&shape));
+            }
         }
+    }
+
+    #[test]
+    fn knights_turn_as_chosen() {
+        let from = pos2(100.0, 100.0);
+        let turn = |way: Knight, x: f32, y: f32| way.turn(from, from + vec2(x, y) * 10.0, 10.0).map(|p| ((p - from) / 10.0).round());
+        assert_eq!(turn(Knight::LongFirst, 1.0, -2.0), Some(vec2(0.0, -2.0)));
+        assert_eq!(turn(Knight::LongFirst, -2.0, 1.0), Some(vec2(-2.0, 0.0)));
+        assert_eq!(turn(Knight::ShortFirst, 1.0, -2.0), Some(vec2(1.0, 0.0)));
+        assert_eq!(turn(Knight::ShortFirst, -2.0, 1.0), Some(vec2(0.0, 1.0)));
+        assert_eq!(turn(Knight::Diagonal, 1.0, 2.0), None);
+        // Other pieces go straight.
+        assert_eq!(turn(Knight::LongFirst, 2.0, 2.0), None);
     }
 }

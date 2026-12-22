@@ -23,6 +23,7 @@ cargo run --example match -- engine claude 10    # without a window
 
 
 Right-drag draws an arrow and right-click circles a square; repeat to remove one, left-click to clear all.
+"Arrows" sets how a knight's arrow goes: 2 squares then 1, 1 then 2, or straight. The app remembers it.
 
 **Review** (when a game is over) has an engine judge every move: chances and accuracy after lichess's formulas,
 errors with the better move, and arrow keys to step through.

@@ -4,7 +4,7 @@ use acrux::orbit::usage::UsageNotice;
 use crate::game::Game;
 use crate::player::{Seat, agent, engine};
 use crate::review::Review;
-use crate::save::{Keeper, state_dir};
+use crate::save::{Keeper, Settings, state_dir};
 use crate::table::Table;
 use cozy_chess::Color;
 use egui::containers::menu::MenuButton;
@@ -52,6 +52,8 @@ pub struct ChessApp {
     end: end::End,
     /// Where the unfinished game is kept. `None` in tests.
     keeper: Option<Keeper>,
+    /// Where the settings are kept, likewise.
+    settings: Option<PathBuf>,
     pub speech: speech::Speech,
     /// Off in tests, which mustn't ask anyone's account.
     track_usage: bool,
@@ -81,6 +83,7 @@ impl ChessApp {
         app.table.load_models();
         if let Some(folder) = state_dir() {
             app.keep_game(folder.join("game.json"));
+            app.keep_settings(folder.join("settings.json"));
         }
         Ok(app)
     }
@@ -111,6 +114,7 @@ impl ChessApp {
             arrows: true,
             end: end::End::default(),
             keeper: None,
+            settings: None,
             speech: speech::Speech::default(),
             track_usage: false,
             notices: Vec::new(),
@@ -118,6 +122,28 @@ impl ChessApp {
             styles: Default::default(),
             picked: mpsc::channel(),
         })
+    }
+
+    /// Uses the settings in this file, and saves changes there.
+    pub fn keep_settings(&mut self, path: PathBuf) {
+        self.board.knight = Settings::load(&path).knight;
+        self.settings = Some(path);
+    }
+
+    fn arrow_menu(&mut self, ui: &mut Ui, size: egui::Vec2) {
+        MenuButton::from_button(Button::new("Arrows").min_size(size)).ui(ui, |ui| {
+            ui.label("A knight goes");
+            let before = self.board.knight;
+            for way in board::Knight::ALL {
+                ui.radio_value(&mut self.board.knight, way, way.name());
+            }
+            if self.board.knight != before
+                && let Some(path) = &self.settings
+                && let Err(why) = (Settings { knight: self.board.knight }).save(path)
+            {
+                self.message = Some(format!("The settings can't be saved: {why}"));
+            }
+        });
     }
 
     /// Continues the game saved in this file, and saves the current one there from now on.
@@ -185,10 +211,11 @@ impl ChessApp {
             self.review_button(ui, size);
         });
         ui.horizontal(|ui| {
-            let size = size(3.0);
+            let size = size(4.0);
             if ui.add_sized(size, Button::new("Flip")).clicked() {
                 self.board.flipped = !self.board.flipped;
             }
+            self.arrow_menu(ui, size);
             self.speech_menu(ui, size);
             MenuButton::from_button(Button::new("Position").min_size(size)).ui(ui, |ui| {
                 if ui.button("Copy PGN").clicked() {
