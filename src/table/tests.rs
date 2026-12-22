@@ -390,3 +390,16 @@ fn another_effort_keeps_the_chat() {
     t.set_seat(Color::Black, engine());
     assert_eq!(t.speaker(Color::Black), Some(agent()));
 }
+
+#[test]
+fn engines_that_only_know_chess_say_so() {
+    let (moves, captures) = crate::game::kind::model("Knook");
+    let kind = crate::game::Kind { letter: 'A', name: "Knook".into(), look: 0, pictures: Default::default(), value: None, moves, captures };
+    let mut t = table(engine(), Seat::Human);
+    t.new_game(Game::with_kinds("4k3/8/8/8/8/8/8/A3K3 w - - 0 1", &[kind]).unwrap());
+    t.tick();
+    assert!(t.trouble().unwrap().contains("fairy pieces") && t.pending.is_none());
+    t.set_seat(Color::White, Seat::Human);
+    t.play_human("Aa7").unwrap();
+    assert_eq!(t.trouble(), None);
+}

@@ -1,6 +1,6 @@
 //! Plays a few plies without a window, through the same table as the app.
 //!
-//!     cargo run --example match -- <white> <black> [plies] [--fen <fen>] [--say <text>]
+//!     cargo run --example match -- <white> <black> [plies] [--fen <fen>] [--setup <name>] [--say <text>]
 //!
 //! `--loose` plays illegal moves too, `--voice` has a model speak for the engine.
 //!
@@ -42,7 +42,7 @@ fn main() {
         args.remove(at);
         Some(args.remove(at))
     };
-    let (fen, say) = (option("--fen"), option("--say"));
+    let (fen, setup, say) = (option("--fen"), option("--setup"), option("--say"));
     let styles = [option("--white-style"), option("--black-style")];
     let mut script = Vec::new();
     let (white, black) = (seat(&args[0], &mut script), seat(&args[1], &mut script));
@@ -55,6 +55,11 @@ fn main() {
     table.set_voice(if voice { Voice::Auto } else { Voice::Off });
     if let Some(fen) = fen {
         table.new_game(Game::from_fen(&fen).unwrap());
+    }
+    if let Some(name) = setup {
+        let library = acrux_chess::library::Library::load(&acrux_chess::save::state_dir().unwrap().join("fairy.json")).unwrap();
+        let setup = library.setups.iter().find(|s| s.name == name).expect("no such set-up");
+        table.new_game(library.start(&setup.fen).unwrap());
     }
     if let Some(say) = say {
         table.send_chat(&say);

@@ -2,6 +2,7 @@
 //! small helper (`speech.py`) stays open and turns one sentence at a time into a WAV file; the next
 //! sentence is made while the last one plays.
 
+use crate::game::Kind;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -296,6 +297,42 @@ fn sentences(text: &str) -> Vec<String> {
     out
 }
 
+/// Puts the names of fairy pieces for their letters in moves: `Axe5` becomes `Knook xe5`.
+pub fn with_names(text: &str, kinds: &[Kind]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = ' ';
+    for (n, c) in text.char_indices() {
+        let kind = kinds.iter().find(|k| k.letter == c);
+        let rest = &text[n + c.len_utf8()..];
+        match kind {
+            Some(kind) if before == '=' => {
+                out.pop();
+                out.push_str(&format!(" promotes to {}", kind.name));
+            }
+            Some(kind) if !before.is_alphanumeric() && is_target(rest) => {
+                // The move's number isn't said.
+                let bare = out.trim_end().trim_end_matches('.').trim_end_matches(|c: char| c.is_ascii_digit());
+                if out.trim_end().ends_with('.') && bare.len() < out.trim_end().trim_end_matches('.').len() {
+                    out.truncate(bare.len());
+                }
+                out.push_str(&format!("{} ", kind.name));
+            }
+            _ => out.push(c),
+        }
+        before = c;
+    }
+    out
+}
+
+/// `c3`, `xc3`, `ac3` or `a1xc3`, and then no more letters.
+fn is_target(text: &str) -> bool {
+    let core: String = text.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    let Some((from, to)) = core.len().checked_sub(2).map(|n| core.split_at(n)) else { return false };
+    let place = |s: &str| s.parse::<cozy_chess::Square>().is_ok();
+    let from = from.strip_suffix('x').unwrap_or(from);
+    place(to) && (place(from) || from.is_empty() || (from.len() == 1 && from.chars().all(|c| matches!(c, 'a'..='h' | '1'..='8'))))
+}
+
 /// The text as one would say it: no Markdown, and moves in words.
 pub fn speakable(text: &str) -> String {
     let plain = text.replace(['*', '`', '#', '_'], " ").replace(['–', '—'], ", ").replace('…', "...");
@@ -418,6 +455,19 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(speakable(text), said, "{text}");
+        }
+    }
+
+    #[test]
+    fn says_the_names_of_fairy_pieces() {
+        let mut kind = Kind { letter: 'A', name: "Knook".into(), look: 0, pictures: Default::default(), value: None, moves: Vec::new(), captures: None };
+        let kinds = [kind.clone(), { kind.letter = 'D'; kind.name = "Dragon".into(); kind }];
+        for (text, said) in [
+            ("After 12. Axe5+ comes Dac3.", "After Knook takes E 5 check comes Dragon A C 3."),
+            ("A plan: e8=D, or (Aa1c3)", "A plan: E 8 promotes to Dragon, or Knook A 1 C 3"),
+            ("Dear Add, Nf3", "Dear Add, knight F 3"),
+        ] {
+            assert_eq!(speakable(&with_names(text, &kinds)), said);
         }
     }
 

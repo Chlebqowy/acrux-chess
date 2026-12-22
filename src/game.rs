@@ -1,13 +1,19 @@
 //! The board and its rules. [`Game::play`] is the only way a move reaches the board, whoever made
 //! it, so nothing illegal can be played.
 
-use cozy_chess::util::{display_san_move, display_uci_move, parse_san_move};
-use cozy_chess::{BitBoard, Board, Color, File, Move, Piece, Rank, Square};
+use cozy_chess::{Color, Rank, Square};
 
 mod explain;
 mod illegal;
+pub mod kind;
+pub mod position;
+#[cfg(test)]
+mod fairy_tests;
 #[cfg(test)]
 mod tests;
+
+pub use kind::{Kind, Kinds, Piece};
+pub use position::{Board, Move};
 
 /// Marks an illegal move in a PGN, as a PGN comment.
 const ILLEGAL: &str = " {illegal}";
@@ -15,18 +21,9 @@ const ILLEGAL: &str = " {illegal}";
 /// A legal move with its two spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Legal {
-    /// cozy-chess's own form: castling is the king taking its rook.
     pub mv: Move,
-    /// Standard UCI: castling is the king's two-square step (`e1g1`).
     pub uci: String,
     pub san: String,
-}
-
-impl Legal {
-    /// Where the piece visibly lands (the king's square when castling).
-    pub fn to(&self) -> Square {
-        self.uci[2..4].parse().unwrap_or(self.mv.to)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,27 +123,6 @@ pub fn color_name(color: Color) -> &'static str {
     }
 }
 
-pub fn piece_name(piece: Piece) -> &'static str {
-    match piece {
-        Piece::Pawn => "pawn",
-        Piece::Knight => "knight",
-        Piece::Bishop => "bishop",
-        Piece::Rook => "rook",
-        Piece::Queen => "queen",
-        Piece::King => "king",
-    }
-}
-
-pub fn piece_value(piece: Piece) -> i32 {
-    match piece {
-        Piece::Pawn => 1,
-        Piece::Knight | Piece::Bishop => 3,
-        Piece::Rook => 5,
-        Piece::Queen => 9,
-        Piece::King => 0,
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Game {
     /// Every position so far; the first is the start, the last the current one.
@@ -170,20 +146,12 @@ impl Game {
     }
 
     pub fn from_fen(fen: &str) -> Result<Self, String> {
-        let fen = fen.trim();
-        let board = Board::from_fen(fen, false).map_err(|e| format!("Not a valid position: {e}"))?;
-        // Chess960 set-ups need a different castling notation than the one used here.
-        for color in Color::ALL {
-            let rights = board.castle_rights(color);
-            if (rights.short.is_some() || rights.long.is_some())
-                && (board.king(color).file() != File::E
-                    || rights.short.is_some_and(|f| f != File::H)
-                    || rights.long.is_some_and(|f| f != File::A))
-            {
-                return Err("Chess960 castling isn't supported".into());
-            }
-        }
-        Ok(Self::from_board(board))
+        Self::with_kinds(fen, &[])
+    }
+
+    /// `kinds` say what the fairy pieces in the FEN can do.
+    pub fn with_kinds(fen: &str, kinds: &[Kind]) -> Result<Self, String> {
+        Board::from_fen(fen, kinds).map(Self::from_board).map_err(|e| format!("Not a valid position: {e}"))
     }
 
     /// The game after each of its moves, the starting position first. Without a resignation.
@@ -218,7 +186,11 @@ impl Game {
     /// Where the piece on a square can legally go. For the side that isn't to move: if it were. Empty
     /// if that can't be said, as while the other side is in check.
     pub fn targets(&self, from: Square) -> Vec<Square> {
-        let to = |legal: &[Legal]| legal.iter().filter(|l| l.mv.from == from).map(Legal::to).collect();
+        let to = |legal: &[Legal]| {
+            let mut all: Vec<_> = legal.iter().filter(|l| l.mv.from == from).map(|l| l.mv.to).collect();
+            all.sort();
+            all
+        };
         if self.board().color_on(from) == Some(!self.turn()) {
             self.board().null_move().map(|board| to(&legal_moves(&board))).unwrap_or_default()
         } else {
@@ -231,7 +203,7 @@ impl Game {
     }
 
     pub fn in_check(&self) -> bool {
-        !self.board().checkers().is_empty()
+        self.board().in_check()
     }
 
     /// Finds the legal move `text` names, in UCI (`e1g1`, `e7e8q`) or SAN (`O-O`, `exd6`, `e8=Q`),
@@ -252,12 +224,28 @@ impl Game {
             return Ok(found.clone());
         }
         // Over-specified SAN, such as `Ng1f3` where `Nf3` is enough.
-        if let Ok(mv) = parse_san_move(self.board(), &san)
-            && let Some(found) = self.legal.iter().find(|l| l.mv == mv)
-        {
+        if let Some(found) = self.specified(&san) {
             return Ok(found.clone());
         }
         Err(explain::why_illegal(self, raw, &san))
+    }
+
+    /// The one legal move that fits a SAN's piece, its square as far as it is given, target and promotion.
+    fn specified(&self, san: &str) -> Option<&Legal> {
+        let plain = san.replace(['x', '=', '+', '#'], "");
+        let piece = plain.chars().next().and_then(Piece::from_letter);
+        let rest = if piece.is_some() { plain.get(1..)? } else { &plain };
+        let promotion = rest.chars().next_back().and_then(Piece::from_letter);
+        let rest = if promotion.is_some() { rest.get(..rest.len() - 1)? } else { rest };
+        let (from, to) = rest.split_at_checked(rest.len().checked_sub(2)?)?;
+        let to: Square = to.parse().ok()?;
+        let mut fitting = self.legal.iter().filter(|l| {
+            l.mv.to == to
+                && l.mv.promotion == promotion
+                && self.board().piece_on(l.mv.from) == Some(piece.unwrap_or(Piece::Pawn))
+                && from.chars().all(|c| l.mv.from.to_string().contains(c))
+        });
+        fitting.next().filter(|_| fitting.next().is_none())
     }
 
     /// Plays the move `text` names if it is legal; otherwise changes nothing and says why not.
@@ -268,27 +256,26 @@ impl Game {
         let legal = self.find(text)?;
         let before = self.board().clone();
         let mut after = before.clone();
-        after.try_play(legal.mv).map_err(|_| format!("{} is illegal", legal.san))?;
+        after.play(legal.mv);
 
         let by = before.side_to_move();
         let piece = before.piece_on(legal.mv.from).unwrap_or(Piece::Pawn);
-        let castles = before.color_on(legal.mv.to) == Some(by);
-        let mut captured = if castles { None } else { before.piece_on(legal.mv.to) };
-        let special = if castles {
-            if legal.mv.to.file() > legal.mv.from.file() { Special::CastleShort } else { Special::CastleLong }
+        let files = legal.mv.to.file() as i8 - legal.mv.from.file() as i8;
+        let mut captured = before.piece_on(legal.mv.to);
+        let special = if piece == Piece::King && files.abs() == 2 {
+            if files > 0 { Special::CastleShort } else { Special::CastleLong }
         } else if let Some(promotion) = legal.mv.promotion {
             Special::Promotion(promotion)
-        } else if piece == Piece::Pawn && captured.is_none() && legal.mv.from.file() != legal.mv.to.file() {
+        } else if piece == Piece::Pawn && captured.is_none() && files != 0 {
             captured = Some(Piece::Pawn);
             Special::EnPassant(Square::new(legal.mv.to.file(), legal.mv.from.rank()))
         } else {
             Special::None
         };
 
-        let to = legal.to();
         self.legal = legal_moves(&after);
         self.positions.push(after);
-        self.moves.push(Played { by, from: legal.mv.from, to, uci: legal.uci, shown: legal.san.clone(), san: legal.san, new: false, piece, captured, special, legal: true });
+        self.moves.push(Played { by, from: legal.mv.from, to: legal.mv.to, uci: legal.uci, shown: legal.san.clone(), san: legal.san, new: false, piece, captured, special, legal: true });
         Ok(&self.moves[self.moves.len() - 1])
     }
 
@@ -323,7 +310,7 @@ impl Game {
             legal: false,
         });
         Ok(Some(if forced.new {
-            format!("{text} is illegal: there was no such {}, so a new one appeared", piece_name(forced.piece))
+            format!("{text} is illegal: there was no such {}, so a new one appeared", self.board().name(forced.piece))
         } else {
             why
         }))
@@ -351,14 +338,10 @@ impl Game {
     /// Whether a piece of `side` could go from one square to the other on an emptier board. `before`
     /// are steps taken first, so that a plan can continue where another arrow ended.
     pub fn reaches(&self, side: Color, before: &[(Square, Square)], from: Square, to: Square) -> bool {
-        let start = before.iter().rev().fold(from, |at, (a, b)| if *b == at { *a } else { at });
-        let board = self.board();
-        if from == to || board.color_on(start) != Some(side) {
+        let Some((piece, _)) = self.board().on(origin(before, from)).filter(|(_, color)| *color == side && from != to) else {
             return false;
-        }
-        let Some(piece) = board.piece_on(start) else { return false };
-        let files = to.file() as i8 - from.file() as i8;
-        let ranks = to.rank() as i8 - from.rank() as i8;
+        };
+        let (files, ranks) = step(from, to);
         let (f, r) = (files.abs(), ranks.abs());
         match piece {
             Piece::Knight => (f, r) == (1, 2) || (f, r) == (2, 1),
@@ -371,22 +354,68 @@ impl Game {
                 let home = if side == Color::White { Rank::Second } else { Rank::Seventh };
                 (ahead == 1 && f <= 1) || (ahead == 2 && f == 0 && from.rank() == home)
             }
+            Piece::Fairy(_) => self.board().kind(piece).is_some_and(|k| k.arrow(side, (files, ranks), false).is_some()),
         }
+    }
+
+    /// How the arrow of a fairy piece runs, as it was drawn: the squares it turns at and its end, counted
+    /// from `from` in files and ranks. `None` for a chess piece, or where the piece can't go.
+    pub fn arrow(&self, before: &[(Square, Square)], from: Square, to: Square) -> Option<Vec<kind::Step>> {
+        let (piece, side) = self.board().on(origin(before, from))?;
+        self.board().kind(piece)?.arrow(side, step(from, to), self.board().color_on(to) == Some(!side))
+    }
+
+    /// Fairy pieces in this game that look or draw their arrows differently now. What they can do stays.
+    pub fn restyle(&mut self, kinds: &[Kind]) {
+        let now: Kinds = (self.start().kinds().iter())
+            .map(|old| kinds.iter().find(|k| k.letter == old.letter && k.moves_like(old)).unwrap_or(old).clone())
+            .collect();
+        if now != *self.start().kinds() {
+            self.positions.iter_mut().for_each(|p| p.set_kinds(now.clone()));
+        }
+    }
+
+    /// Why no engine can play or judge the position. They know the pieces of chess only, and some crash with
+    /// more than sixteen a side.
+    pub fn beyond_engines(&self) -> Option<&'static str> {
+        if self.board().has_fairies() {
+            Some("Engines don't know fairy pieces")
+        } else if self.positions[self.plain_from()..].iter().any(crowded) {
+            Some("Engines can't play with more than 16 pieces a side")
+        } else {
+            None
+        }
+    }
+
+    /// Why no engine can judge the whole game.
+    pub fn unreviewable(&self) -> Option<&'static str> {
+        if !self.start().kinds().is_empty() {
+            Some("Engines don't know fairy pieces")
+        } else if self.positions.iter().any(crowded) {
+            Some("Engines can't play with more than 16 pieces a side")
+        } else {
+            None
+        }
+    }
+
+    /// From which position on an engine can follow every move.
+    fn plain_from(&self) -> usize {
+        let illegal = self.moves.iter().rposition(|m| !m.legal).map_or(0, |i| i + 1);
+        let fairy = self.positions.iter().rposition(|p| p.has_fairies() || crowded(p));
+        illegal.max(fairy.map_or(0, |i| (i + 1).min(self.moves.len())))
     }
 
     /// What `by` has taken in this game, most valuable first.
     pub fn taken(&self, by: Color) -> Vec<Piece> {
         let mut out: Vec<_> = self.moves.iter().filter(|m| m.by == by).filter_map(|m| m.captured).collect();
-        out.sort_by_key(|p| std::cmp::Reverse((piece_value(*p), *p as usize)));
+        out.sort_by_key(|p| std::cmp::Reverse((self.board().value(*p), *p)));
         out
     }
 
     /// How many points of material `side` is ahead (negative: behind). Counted on the board, so
     /// promotions and unequal starting positions are included.
     pub fn lead(&self, side: Color) -> i32 {
-        let points = |color| -> i32 {
-            Piece::ALL.into_iter().map(|p| piece_value(p) * self.board().colored_pieces(color, p).len() as i32).sum()
-        };
+        let points = |color| -> i32 { self.board().pieces().filter(|p| p.2 == color).map(|p| self.board().value(p.1)).sum() };
         points(side) - points(!side)
     }
 
@@ -430,7 +459,7 @@ impl Game {
     /// The UCI `position` command. It carries the moves, so engines see repetitions too.
     pub fn uci_position(&self) -> String {
         // No engine follows an illegal move, so it gets the position after the last one.
-        let from = self.moves.iter().rposition(|m| !m.legal).map_or(0, |i| i + 1);
+        let from = self.plain_from();
         let mut out = if from == 0 && self.is_standard_start() {
             "position startpos".to_owned()
         } else {
@@ -501,31 +530,34 @@ impl Game {
     }
 }
 
+/// Where the piece stands now that is to go on from `from` after the steps in `before`.
+fn origin(before: &[(Square, Square)], from: Square) -> Square {
+    before.iter().rev().fold(from, |at, (a, b)| if *b == at { *a } else { at })
+}
+
+fn step(from: Square, to: Square) -> kind::Step {
+    (to.file() as i8 - from.file() as i8, to.rank() as i8 - from.rank() as i8)
+}
+
+fn crowded(board: &Board) -> bool {
+    Color::ALL.into_iter().any(|side| board.pieces().filter(|p| p.2 == side).count() > 16)
+}
+
 fn legal_moves(board: &Board) -> Vec<Legal> {
-    let mut out = Vec::new();
-    board.generate_moves(|moves| {
-        out.extend(moves.into_iter().map(|mv| Legal {
-            mv,
-            uci: display_uci_move(board, mv).to_string(),
-            san: display_san_move(board, mv).to_string(),
-        }));
-        false
-    });
-    out
+    let moves = board.moves();
+    moves.iter().map(|mv| Legal { mv: *mv, uci: mv.to_string(), san: board.san(*mv, &moves) }).collect()
 }
 
 /// No sequence of legal moves can mate: bare kings, one minor piece, or only bishops that all
 /// stand on one colour.
 fn is_dead(board: &Board) -> bool {
-    if !(board.pieces(Piece::Pawn) | board.pieces(Piece::Rook) | board.pieces(Piece::Queen)).is_empty() {
+    let rest: Vec<_> = board.pieces().filter(|(_, piece, _)| *piece != Piece::King).collect();
+    if rest.iter().any(|(_, piece, _)| !matches!(piece, Piece::Knight | Piece::Bishop)) {
         return false;
     }
-    let (knights, bishops) = (board.pieces(Piece::Knight), board.pieces(Piece::Bishop));
-    if knights.len() + bishops.len() <= 1 {
-        return true;
-    }
-    knights.is_empty()
-        && ((bishops & BitBoard::DARK_SQUARES).is_empty() || (bishops & BitBoard::LIGHT_SQUARES).is_empty())
+    let dark = |square: Square| (square.file() as usize + square.rank() as usize).is_multiple_of(2);
+    rest.len() <= 1
+        || rest.iter().all(|(square, piece, _)| *piece == Piece::Bishop && dark(*square) == dark(rest[0].0))
 }
 
 /// The square a pawn may be taken on en passant right now, if such a capture is legal.

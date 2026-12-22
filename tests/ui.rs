@@ -436,3 +436,127 @@ fn shows_all_the_material() {
     assert!(h.state().as_ref().unwrap().table.game.taken(cozy_chess::Color::White).len() == 15 && icons.width() <= 190.0);
     shot(&mut h, "material-all");
 }
+
+fn workshop<'a>(h: &'a Harness<'_, Option<ChessApp>>) -> &'a acrux_chess::ui::workshop::Workshop {
+    &h.state().as_ref().unwrap().workshop
+}
+
+/// Drags over the middles of these squares of the big board.
+fn draw(h: &mut Harness<'_, Option<ChessApp>>, way: &[&str]) {
+    let button = egui::PointerButton::Primary;
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+    let at: Vec<_> = way.iter().map(|label| h.get_by(|n| n.label().is_some_and(|l| l == *label || l.starts_with(&format!("{label}: ")))).rect().center()).collect();
+    h.event(egui::Event::PointerMoved(at[0]));
+    h.event(press(at[0], true));
+    h.run_steps(1);
+    for (n, pos) in at.iter().enumerate().skip(1) {
+        h.event(egui::Event::PointerMoved(*pos));
+        h.run_steps(1);
+        if n + 1 == at.len() {
+            shot(h, "fairy-drawing");
+        }
+    }
+    h.event(press(at[at.len() - 1], false));
+    h.run_steps(3);
+}
+
+#[test]
+fn a_drawn_piece_plays_and_its_arrows_follow_the_drawing() {
+    use cozy_chess::Color::White;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fairy.json");
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_pieces(path.clone());
+    click(&mut h, &["Pieces", "New piece", "Nothing yet"]);
+    // Two ways to a knight's squares, in all eight directions.
+    draw(&mut h, &["The piece", "0 right, 1 forward", "0 right, 2 forward", "1 right, 2 forward"]);
+    assert_eq!(workshop(&h).library.pieces[0].moves.len(), 8);
+    click(&mut h, &["Jumps over pieces"]);
+    draw(&mut h, &["The piece", "1 right, 0 forward", "1 right, 2 forward"]);
+    assert_eq!(workshop(&h).library.pieces[0].moves.len(), 16);
+    let first = |h: &Harness<'_, Option<ChessApp>>, x, y| {
+        workshop(h).library.pieces[0].moves.iter().find(|r| r.end() == (x, y)).unwrap().steps[0]
+    };
+    assert_eq!((first(&h, 1, 2), first(&h, -2, -1)), ((0, 1), (-1, 0)));
+    click(&mut h, &["Choose arrows"]);
+    shot(&mut h, "fairy-choose");
+    click(&mut h, &["1 right, 2 forward: goes there in 2 ways"]);
+    assert_eq!((first(&h, 1, 2), first(&h, -2, -1)), ((1, 0), (0, -1)));
+    click(&mut h, &["Choose arrows"]);
+
+    // A line for a rook of three squares, only for captures; a click takes a square away, and Undo brings it back.
+    click(&mut h, &["Captures the way it moves", "Clear the board", "Jumps over pieces", "Stops anywhere on the way"]);
+    draw(&mut h, &["The piece", "0 right, 3 forward"]);
+    let captures = |h: &Harness<'_, Option<ChessApp>>| workshop(h).library.pieces[0].captures().len();
+    assert_eq!(captures(&h), 12);
+    click(&mut h, &["0 right, 2 forward: goes there"]);
+    assert_eq!(captures(&h), 8);
+    click(&mut h, &["Undo"]);
+    assert_eq!((captures(&h), workshop(&h).library.pieces[0].moves.len()), (12, 16));
+    shot(&mut h, "fairy-captures");
+
+    // Into a position, saved, and played.
+    click(&mut h, &["Set-ups", "Only kings", "White Piece 1", "d4", "Black pawn", "d7", "e6", "White begins"]);
+    h.get_by_label("Name of the set-up").focus();
+    h.run_steps(2);
+    h.get_by_label("Name of the set-up").type_text("Duel");
+    h.run_steps(2);
+    click(&mut h, &["Save"]);
+    shot(&mut h, "fairy-setup");
+    click(&mut h, &["Play this position"]);
+    assert_eq!(game(&h).fen(), "4k3/3p4/4p3/8/3P4/8/8/4K3 w - - 0 1".replace("3P4", "3E4"));
+    click(&mut h, &["d4 White piece 1"]);
+    shot(&mut h, "fairy-picked");
+    drag(&mut h, egui::PointerButton::Secondary, "d4 White piece 1", "c2");
+    drag(&mut h, egui::PointerButton::Secondary, "d4 White piece 1", "d7 Black pawn");
+    drag(&mut h, egui::PointerButton::Secondary, "d4 White piece 1", "e6 Black pawn");
+    shot(&mut h, "fairy-arrows");
+    // It is still picked up.
+    click(&mut h, &["d7 Black pawn"]);
+    assert_eq!(game(&h).moves()[0].san, "Exd7");
+    assert!(game(&h).lead(White) > 0);
+    h.run_steps(3);
+    drop(h);
+
+    // All of it is there the next time.
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_pieces(path);
+    h.run_steps(2);
+    assert_eq!((workshop(&h).library.pieces.len(), workshop(&h).library.setups[0].name.as_str()), (1, "Duel"));
+    click(&mut h, &["Position", "Duel"]);
+    assert!(game(&h).board().has_fairies() && game(&h).moves().is_empty());
+}
+
+#[test]
+fn a_knook_with_a_picture_of_its_own() {
+    use cozy_chess::Color::White;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_pieces(dir.path().join("fairy.json"));
+    click(&mut h, &["Pieces", "New piece", "Knook"]);
+    assert_eq!(workshop(&h).library.pieces[0].moves.len(), 28 + 8);
+    shot(&mut h, "knook");
+    for name in ["Rook", "Archbishop", "Amazon", "Camel", "Zebra", "Nightrider", "Queen", "Pawn"] {
+        click(&mut h, &["New piece", name]);
+    }
+    click(&mut h, &["Set-ups", "White Knook", "a1 White rook", "h1 White rook", "Black Knook", "a8 Black rook", "h8 Black rook"]);
+    for (n, name) in ["My rook", "Archbishop", "Amazon", "Camel", "Zebra", "Nightrider", "My queen", "My pawn"].into_iter().enumerate() {
+        let file = (b'a' + n as u8) as char;
+        click(&mut h, &[&format!("White {name}"), &format!("{file}4"), &format!("Black {name}"), &format!("{file}5")]);
+    }
+    shot(&mut h, "looks");
+    // A wide picture, for White alone.
+    let file = dir.path().join("wide.png");
+    image::RgbaImage::from_fn(90, 30, |x, _| image::Rgba([(x * 2) as u8, 180, 60, 255])).save(&file).unwrap();
+    let app = h.state_mut().as_mut().unwrap();
+    app.workshop.take_picture('K', White, &file).unwrap();
+    let letter = app.workshop.library.pieces[0].letter;
+    app.workshop.take_picture(letter, White, &file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, "no picture").unwrap();
+    assert!(app.workshop.take_picture(letter, White, &file).is_err());
+    h.run_steps(3);
+    let kept = workshop(&h).library.pieces[0].pictures[0].clone().unwrap();
+    assert!(kept.starts_with(dir.path()) && kept.exists());
+    shot(&mut h, "picture");
+}

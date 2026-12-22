@@ -1,6 +1,6 @@
 //! The unfinished game on disk, so that closing the window doesn't lose it, and the settings.
 
-use crate::game::Game;
+use crate::game::{Game, Kind};
 use crate::player::Seat;
 use crate::table::{Arrow, Entry, EntryKind, Table, Voice};
 use crate::ui::board::Knight;
@@ -37,7 +37,7 @@ impl Settings {
 }
 
 /// Never leaves half a file, even if the computer stops in between.
-fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -49,6 +49,9 @@ fn replace(path: &Path, text: &str) -> std::io::Result<()> {
 #[derive(Serialize, Deserialize)]
 struct Saved {
     start: String,
+    /// The fairy pieces in it.
+    #[serde(default)]
+    kinds: Vec<Kind>,
     /// In UCI, and whether the move was legal.
     moves: Vec<(String, bool)>,
     seats: [Seat; 2],
@@ -200,7 +203,7 @@ impl Keeper {
 
 fn load(text: &str) -> Result<(Game, Saved), String> {
     let saved: Saved = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let mut game = Game::from_fen(&saved.start)?;
+    let mut game = Game::with_kinds(&saved.start, &saved.kinds)?;
     for (mv, legal) in &saved.moves {
         if *legal {
             game.play(mv)?;
@@ -214,6 +217,7 @@ fn load(text: &str) -> Result<(Game, Saved), String> {
 fn write(path: &Path, table: &Table) -> std::io::Result<()> {
     let saved = Saved {
         start: table.game.start().to_string(),
+        kinds: table.game.start().kinds().to_vec(),
         moves: table.game.moves().iter().map(|m| (m.uci.clone(), m.legal)).collect(),
         seats: Color::ALL.map(|c| table.seat(c).clone()),
         styles: Color::ALL.map(|c| table.style(c).to_owned()),
@@ -282,6 +286,23 @@ mod tests {
         t.new_game(Game::default());
         keeper.keep(&t).unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_game_with_fairy_pieces_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.json");
+        let (moves, captures) = crate::game::kind::model("Knook");
+        let kind = Kind { letter: 'A', name: "Knook".into(), look: 8, pictures: Default::default(), value: Some(8), moves, captures };
+        let mut t = Table::new(Seat::Human, Seat::Human, Arc::new(|| {})).unwrap();
+        t.new_game(Game::with_kinds("4k3/7P/8/8/8/8/8/A3K3 w - - 0 1", &[kind]).unwrap());
+        for mv in ["Ab3", "Kd7", "h8=A"] {
+            t.play_human(mv).unwrap();
+        }
+        Keeper::new(path.clone()).keep(&t).unwrap();
+        let mut back = Table::new(Seat::Human, Seat::Human, Arc::new(|| {})).unwrap();
+        assert_eq!(Keeper::new(path).restore(&mut back), Ok(true));
+        assert_eq!((back.game.board(), back.game.movetext()), (t.game.board(), t.game.movetext()));
     }
 
     #[test]

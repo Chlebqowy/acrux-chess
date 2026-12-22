@@ -15,6 +15,8 @@ cozy-chess = "0.3.4"
 anyhow = "1"
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wayland", "wgpu", "x11"] }
 egui = "0.37"
+# Pictures of one's own pieces.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 resvg = { version = "0.50", default-features = false }
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
@@ -24,7 +26,6 @@ tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["eframe", "wgpu"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [lints.rust]
 unsafe_code = "forbid"

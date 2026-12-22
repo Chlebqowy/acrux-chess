@@ -1,10 +1,8 @@
 //! Why a move was refused. Agents get this back, so it has to name the actual rule.
 
-use super::{Game, color_name, piece_name};
-use cozy_chess::{
-    BitBoard, Board, Color, File, Piece, Rank, Square, get_between_rays, get_bishop_moves, get_king_moves,
-    get_knight_moves, get_pawn_attacks, get_pawn_quiets, get_rook_moves,
-};
+use super::position::Obstacle;
+use super::{Board, Game, Piece, color_name};
+use cozy_chess::{Color, File, Rank, Square};
 
 pub fn why_illegal(game: &Game, raw: &str, san: &str) -> String {
     let board = game.board();
@@ -26,7 +24,7 @@ pub fn why_illegal(game: &Game, raw: &str, san: &str) -> String {
         return format!("{raw} is illegal: there is no piece on {from}");
     };
     if board.color_on(from) != Some(us) {
-        return format!("{raw} is illegal: the {} on {from} belongs to {}", piece_name(piece), color_name(!us));
+        return format!("{raw} is illegal: the {} on {from} belongs to {}", board.name(piece), color_name(!us));
     }
     let home = Rank::First.relative_to(us);
     if piece == Piece::King && from == Square::new(File::E, home) && to.rank() == home {
@@ -39,18 +37,21 @@ pub fn why_illegal(game: &Game, raw: &str, san: &str) -> String {
     if board.color_on(to) == Some(us) {
         return format!("{raw} is illegal: {to} is occupied by {}'s own piece", color_name(us));
     }
-    if !reach(board, piece, us, from).has(to) {
-        if piece == Piece::Pawn && get_pawn_attacks(from, us).has(to) {
+    if !board.reach(from).contains(&to) {
+        let ahead = if us == Color::White { 1 } else { -1 };
+        let (files, ranks) = super::step(from, to);
+        if piece == Piece::Pawn && files.abs() == 1 && ranks == ahead {
             return format!(
                 "{raw} is illegal: a pawn moves diagonally only to capture and {to} is empty. En passant is \
                  possible only on the move right after the enemy pawn's two-square advance"
             );
         }
-        return format!("{raw} is illegal: the {} on {from} can't reach {to}", piece_name(piece));
+        return format!("{raw} is illegal: the {} on {from} can't reach {to}", board.name(piece));
     }
     if piece == Piece::Pawn && to.rank() == Rank::Eighth.relative_to(us) {
         if game.legal().iter().any(|l| l.mv.from == from && l.mv.to == to) {
-            return format!("{raw} needs a promotion piece: add q, r, b or n, for example {from}{to}q");
+            let letters: Vec<_> = board.promotions().map(|p| p.to_string()).collect();
+            return format!("{raw} needs a promotion piece: add {}, for example {from}{to}q", letters.join(", "));
         }
     } else if lower.len() == 5 {
         return format!("{raw} is illegal: that move isn't a promotion, so it takes no piece letter");
@@ -66,70 +67,19 @@ pub fn why_illegal(game: &Game, raw: &str, san: &str) -> String {
 
 fn why_no_castling(board: &Board, us: Color, short: bool) -> String {
     let side = if short { "kingside" } else { "queenside" };
-    let rights = board.castle_rights(us);
-    let rook = if short { rights.short } else { rights.long };
-    let Some(rook) = rook else {
-        return format!(
-            "{} can't castle {side}: that right is gone (the king or that rook has moved, or the rook was taken)",
-            color_name(us)
-        );
-    };
-    let home = Rank::First.relative_to(us);
-    let king = board.king(us);
-    let blockers = get_between_rays(king, Square::new(rook, home)) & board.occupied();
-    if !blockers.is_empty() {
-        let list: Vec<_> = blockers.into_iter().map(|s| s.to_string()).collect();
-        return format!("{} can't castle {side}: there is a piece in the way on {}", color_name(us), list.join(", "));
-    }
-    if !board.checkers().is_empty() {
-        return format!("{} can't castle {side} while in check", color_name(us));
-    }
-    let path = if short { [File::F, File::G] } else { [File::D, File::C] };
-    for file in path {
-        let square = Square::new(file, home);
-        if attacked(board, square, !us) {
-            return format!(
-                "{} can't castle {side}: the king would cross or land on {square}, which is attacked",
-                color_name(us)
-            );
+    let who = color_name(us);
+    match board.why_no_castling(us, short) {
+        Some(Obstacle::Lost) => format!(
+            "{who} can't castle {side}: that right is gone (the king or that rook has moved, or the rook was taken)"
+        ),
+        Some(Obstacle::Pieces(squares)) => {
+            let list: Vec<_> = squares.iter().map(Square::to_string).collect();
+            format!("{who} can't castle {side}: there is a piece in the way on {}", list.join(", "))
         }
+        Some(Obstacle::Check) => format!("{who} can't castle {side} while in check"),
+        Some(Obstacle::Attacked(square)) => {
+            format!("{who} can't castle {side}: the king would cross or land on {square}, which is attacked")
+        }
+        None => format!("{who} can't castle {side} now"),
     }
-    format!("{} can't castle {side} now", color_name(us))
-}
-
-/// Squares the piece could go to if its own king's safety didn't matter (castling aside).
-fn reach(board: &Board, piece: Piece, us: Color, from: Square) -> BitBoard {
-    let all = board.occupied();
-    let squares = match piece {
-        Piece::Pawn => get_pawn_quiets(from, us, all) | (get_pawn_attacks(from, us) & pawn_targets(board, us)),
-        Piece::Knight => get_knight_moves(from),
-        Piece::Bishop => get_bishop_moves(from, all),
-        Piece::Rook => get_rook_moves(from, all),
-        Piece::Queen => get_bishop_moves(from, all) | get_rook_moves(from, all),
-        Piece::King => get_king_moves(from),
-    };
-    squares & !board.colors(us)
-}
-
-fn pawn_targets(board: &Board, us: Color) -> BitBoard {
-    let ep = board.en_passant().map_or(BitBoard::EMPTY, |file| {
-        Square::new(file, Rank::Sixth.relative_to(us)).bitboard()
-    });
-    board.colors(!us) | ep
-}
-
-fn attacked(board: &Board, square: Square, by: Color) -> bool {
-    attacked_on(&|color, piece| board.colored_pieces(color, piece), board.occupied(), square, by)
-}
-
-/// `of` gives the squares of one side's pieces of a kind, `all` every occupied square.
-pub fn attacked_on(of: &impl Fn(Color, Piece) -> BitBoard, all: BitBoard, square: Square, by: Color) -> bool {
-    let theirs = |piece| of(by, piece);
-    let queens = theirs(Piece::Queen);
-    !((get_pawn_attacks(square, !by) & theirs(Piece::Pawn))
-        | (get_knight_moves(square) & theirs(Piece::Knight))
-        | (get_king_moves(square) & theirs(Piece::King))
-        | (get_bishop_moves(square, all) & (theirs(Piece::Bishop) | queens))
-        | (get_rook_moves(square, all) & (theirs(Piece::Rook) | queens)))
-    .is_empty()
 }

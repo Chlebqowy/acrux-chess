@@ -1,12 +1,12 @@
 //! The board: click a piece and its target, or drag it. The right button draws: drag for an arrow,
 //! click for a circle, again to remove it. A left click or a move clears the drawings.
 
-use crate::game::{Game, color_name, piece_name};
+use crate::game::{Board, Game, Piece, color_name};
 use super::look::{OUTLINE, WHITE};
 use super::art::paint_piece;
 use crate::review::Verdict;
 use crate::table::Arrow;
-use cozy_chess::{Color, File, Piece, Rank, Square};
+use cozy_chess::{Color, File, Rank, Square};
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Mesh, Painter, PointerButton, Pos2,
     Rect, Role, Sense, Shadow, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
@@ -43,18 +43,18 @@ impl Knight {
         }
     }
 
-    /// Where the arrow turns, if it is a knight's and not to be straight.
-    fn turn(self, from: Pos2, to: Pos2, cell: f32) -> Option<Pos2> {
+    /// The points an arrow goes through. Only a knight's turns.
+    fn way(self, from: Pos2, to: Pos2, cell: f32) -> Vec<Pos2> {
         let steps = ((to - from) / cell).round().abs();
         let upright = match (steps.x as i32, steps.y as i32) {
             (1, 2) => true,
             (2, 1) => false,
-            _ => return None,
+            _ => return vec![from, to],
         };
         match self {
-            Self::Diagonal => None,
-            _ if upright == (self == Self::LongFirst) => Some(pos2(from.x, to.y)),
-            _ => Some(pos2(to.x, from.y)),
+            Self::Diagonal => vec![from, to],
+            _ if upright == (self == Self::LongFirst) => vec![from, pos2(from.x, to.y), to],
+            _ => vec![from, pos2(to.x, from.y), to],
         }
     }
 }
@@ -184,7 +184,7 @@ impl BoardView {
 
         let mut chosen = None;
         if let (Some(from), Some(to)) = (self.picked, target) {
-            let mut moves = game.legal().iter().filter(|l| l.mv.from == from && l.to() == to);
+            let mut moves = game.legal().iter().filter(|l| l.mv.from == from && l.mv.to == to);
             if let Some(first) = moves.next() {
                 if first.mv.promotion.is_some() {
                     self.promoting = Some((from, to));
@@ -197,17 +197,29 @@ impl BoardView {
 
         let painter = ui.painter();
         self.paint(painter, game, cell, &rect_of);
+        // An arrow may start where the one before it ended, so each side's plan is followed in order.
+        let mut plans: [Vec<(Square, Square)>; 2] = Default::default();
+        let way = |before: &[(Square, Square)], from: Square, to: Square| -> Vec<Pos2> {
+            let start = rect_of(from).center();
+            if let Some(corners) = game.arrow(before, from, to) {
+                let side = if flipped { -cell } else { cell };
+                return std::iter::once(start).chain(corners.iter().map(|(x, y)| start + vec2(*x as f32, -*y as f32) * side)).collect();
+            }
+            self.knight.way(start, rect_of(to).center(), cell)
+        };
         for (idea, fresh) in &self.notes.ideas {
             let color = if idea.side == Color::White { WHITE } else { DARK_IDEA };
-            let paint = if idea.reply { paint_dashed } else { paint_mark };
-            paint(painter, self.knight, rect_of(idea.from), rect_of(idea.to), color, if *fresh { 0.92 } else { 0.4 });
+            let plan = &mut plans[idea.side as usize];
+            paint_mark(painter, &way(plan, idea.from, idea.to), cell, color, if *fresh { 0.92 } else { 0.4 }, idea.reply);
+            plan.push((idea.from, idea.to));
         }
         if let Some((from, to)) = self.notes.better {
-            paint_mark(painter, self.knight, rect_of(from), rect_of(to), super::review::color(Verdict::Best), 0.92);
+            paint_mark(painter, &way(&[], from, to), cell, super::review::color(Verdict::Best), 0.92, false);
         }
         let draft = self.drawing.zip(ui.ctx().pointer_latest_pos()).and_then(|(from, pos)| Some((from, end_at(from, pos)?)));
-        for (from, to) in self.marks.iter().copied().chain(draft) {
-            paint_mark(painter, self.knight, rect_of(from), rect_of(to), MARK, 0.92);
+        let marks: Vec<_> = self.marks.iter().copied().chain(draft).collect();
+        for (n, (from, to)) in marks.iter().enumerate() {
+            paint_mark(painter, &way(&marks[..n], *from, *to), cell, MARK, 0.92, false);
         }
         if let Some((square, verdict)) = self.notes.badge {
             // On the corner, like chess.com's, but never cut off at the board's edge.
@@ -223,10 +235,10 @@ impl BoardView {
             && let (Some(from), Some(pos)) = (self.picked, ui.ctx().pointer_latest_pos())
             && let Some(piece) = game.board().piece_on(from)
         {
-            paint_piece(painter, Rect::from_center_size(pos, Vec2::splat(cell * 1.1)), piece, game.turn());
+            paint_piece(painter, Rect::from_center_size(pos, Vec2::splat(cell * 1.1)), piece, game.turn(), game.board().kinds());
         }
         if let Some((from, to)) = self.promoting {
-            match promotion_menu(ui, board, rect_of(to), game.turn()) {
+            match promotion_menu(ui, board, rect_of(to), game.turn(), game.board()) {
                 Choice::Open => {}
                 Choice::Cancel => self.promoting = None,
                 Choice::Piece(piece) => {
@@ -260,7 +272,7 @@ impl BoardView {
             if self.picked == Some(square) {
                 painter.rect_filled(rect, corners, PICKED);
             }
-            if game.in_check() && game.board().king(game.turn()) == square {
+            if game.in_check() && game.board().king(game.turn()) == Some(square) {
                 painter.rect_filled(rect, corners, CHECK);
             }
             let font = super::look::semibold((cell * 0.15).max(9.0));
@@ -274,12 +286,12 @@ impl BoardView {
             if let (Some(piece), Some(color), false) =
                 (game.board().piece_on(square), game.board().color_on(square), hidden)
             {
-                paint_piece(painter, rect, piece, color);
+                paint_piece(painter, rect, piece, color, game.board().kinds());
             }
         }
         for l in game.legal().iter().filter(|l| Some(l.mv.from) == self.picked) {
-            let rect = rect_of(l.to());
-            if game.board().piece_on(l.to()).is_some() {
+            let rect = rect_of(l.mv.to);
+            if game.board().piece_on(l.mv.to).is_some() {
                 painter.circle_stroke(rect.center(), cell * 0.45, Stroke::new(cell * 0.07, DOT));
             } else {
                 painter.circle_filled(rect.center(), cell * 0.15, DOT);
@@ -290,7 +302,7 @@ impl BoardView {
 
 fn label(game: &Game, square: Square) -> String {
     match (game.board().color_on(square), game.board().piece_on(square)) {
-        (Some(color), Some(piece)) => format!("{square} {} {}", color_name(color), piece_name(piece)),
+        (Some(color), Some(piece)) => format!("{square} {} {}", color_name(color), game.board().name(piece)),
         _ => square.to_string(),
     }
 }
@@ -298,31 +310,23 @@ fn label(game: &Game, square: Square) -> String {
 /// How thick the pieces' outline is, as a share of a square.
 const EDGE: f32 = 0.053;
 
-/// An arrow, or a ring if it ends where it starts: rounded, and outlined like the pieces.
-fn paint_mark(painter: &Painter, knight: Knight, from: Rect, to: Rect, color: Color32, opacity: f32) {
+/// An arrow through these points, or a ring if it ends where it starts: rounded, and outlined like the
+/// pieces. With a broken shaft it is a move that is only expected.
+pub(super) fn paint_mark(painter: &Painter, way: &[Pos2], cell: f32, color: Color32, opacity: f32, broken: bool) {
+    let (Some(from), Some(to)) = (way.first(), way.last()) else { return };
     let mut painter = painter.clone();
     painter.multiply_opacity(opacity);
-    let cell = from.width();
     let line = Stroke::new((cell * EDGE).max(1.0), OUTLINE);
     if from == to {
         let (radius, width) = (cell * 0.32, cell * 0.13);
-        painter.circle_stroke(from.center(), radius, Stroke::new(width, color));
+        painter.circle_stroke(*from, radius, Stroke::new(width, color));
         // egui draws a circle's stroke outside of its radius.
         for edge in [radius, radius + width] {
-            painter.circle_stroke(from.center(), edge - line.width / 2.0, line);
+            painter.circle_stroke(*from, edge - line.width / 2.0, line);
         }
         return;
     }
-    paint_shape(&painter, rounded(&arrow(knight, from.center(), to.center(), cell)), color, line);
-}
-
-/// The same arrow with a broken shaft: a move that is only expected.
-fn paint_dashed(painter: &Painter, knight: Knight, from: Rect, to: Rect, color: Color32, opacity: f32) {
-    let mut painter = painter.clone();
-    painter.multiply_opacity(opacity);
-    let cell = from.width();
-    let line = Stroke::new((cell * EDGE).max(1.0), OUTLINE);
-    for shape in dashed(knight, from.center(), to.center(), cell) {
+    for shape in if broken { dashed(way, cell) } else { vec![arrow(way, cell)] } {
         paint_shape(&painter, rounded(&shape), color, line);
     }
 }
@@ -339,32 +343,31 @@ fn paint_shape(painter: &Painter, shape: Vec<Pos2>, color: Color32, line: Stroke
     painter.add(egui::Shape::closed_line(shape, line));
 }
 
+/// The directions of an arrow's parts.
+fn ways(way: &[Pos2]) -> Vec<Vec2> {
+    way.windows(2).map(|w| (w[1] - w[0]).normalized()).collect()
+}
+
 /// The dashes of an arrow and its head, as corners like those of [`arrow`].
-fn dashed(knight: Knight, from: Pos2, to: Pos2, cell: f32) -> Vec<Vec<(Pos2, f32)>> {
+fn dashed(way: &[Pos2], cell: f32) -> Vec<Vec<(Pos2, f32)>> {
     let (half, wing, head) = (cell * 0.085, cell * 0.21, cell * 0.33);
     let (long, gap) = (cell * 0.24, cell * 0.12);
-    let corner = knight.turn(from, to, cell);
-    let last = (to - corner.unwrap_or(from)).normalized();
-    let first = (corner.unwrap_or(to) - from).normalized();
-    let (tail, neck) = (from + first * cell * 0.34, to - last * head);
+    let dirs = ways(way);
+    let (last, to) = (dirs[dirs.len() - 1], way[way.len() - 1]);
+    let neck = to - last * head;
     let mut out = Vec::new();
-    let mut leg = |start: Pos2, end: Pos2| {
-        let (length, way) = ((end - start).length(), (end - start).normalized());
+    for (n, dir) in dirs.iter().enumerate() {
+        let start = way[n] + *dir * if n == 0 { cell * 0.34 } else { half + gap };
+        let end = if n + 1 == dirs.len() { neck - *dir * gap } else { way[n + 1] + *dir * half };
+        let length = (end - start).dot(*dir).max(cell * 0.05);
         let count = ((length + gap) / (long + gap)).round().max(1.0);
         let dash = (length - (count - 1.0) * gap) / count;
         for n in 0..count as usize {
-            let start = start + way * (dash + gap) * n as f32;
-            let (side, end) = (way.rot90() * half, start + way * dash);
+            let start = start + *dir * (dash + gap) * n as f32;
+            let (side, end) = (dir.rot90() * half, start + *dir * dash);
             let round = half * 0.95;
             out.push(vec![(start - side, round), (start + side, round), (end + side, round), (end - side, round)]);
         }
-    };
-    match corner {
-        Some(corner) => {
-            leg(tail, corner + first * half);
-            leg(corner + last * (half + gap), neck - last * gap);
-        }
-        None => leg(tail, neck - last * gap),
     }
     let side = last.rot90() * wing;
     out.push(vec![(neck + side, cell * 0.075), (to, cell * 0.09), (neck - side, cell * 0.075)]);
@@ -372,13 +375,12 @@ fn dashed(knight: Knight, from: Pos2, to: Pos2, cell: f32) -> Vec<Vec<(Pos2, f32
 }
 
 /// The corners of an arrow, each with how far it is rounded off.
-fn arrow(knight: Knight, from: Pos2, to: Pos2, cell: f32) -> Vec<(Pos2, f32)> {
+fn arrow(way: &[Pos2], cell: f32) -> Vec<(Pos2, f32)> {
     let (half, wing, head) = (cell * 0.085, cell * 0.21, cell * 0.33);
-    let corner = knight.turn(from, to, cell);
-    let first = (corner.unwrap_or(to) - from).normalized();
-    let last = (to - corner.unwrap_or(from)).normalized();
+    let dirs = ways(way);
+    let (first, last, to) = (dirs[0], dirs[dirs.len() - 1], way[way.len() - 1]);
     let (a, b) = (first.rot90(), last.rot90());
-    let (tail, neck) = (from + first * cell * 0.34, to - last * head);
+    let (tail, neck) = (way[0] + first * cell * 0.34, to - last * head);
 
     // The round end comes as points already.
     let mut out: Vec<_> = (0..=10)
@@ -387,8 +389,15 @@ fn arrow(knight: Knight, from: Pos2, to: Pos2, cell: f32) -> Vec<(Pos2, f32)> {
             (tail - (a * angle.cos() + first * angle.sin()) * half, 0.0)
         })
         .collect();
-    let bend = |side: f32| corner.map(|c| (c + (a + b) * half * side, cell * if (a + b).dot(last) * side < 0.0 { 0.16 } else { 0.05 }));
-    out.extend(bend(1.0));
+    // Where the two edges meet; at a sharp turn not all the way out there.
+    let bend = |n: usize, side: f32| {
+        let (before, after) = (dirs[n - 1], dirs[n]);
+        let middle = before.rot90() + after.rot90();
+        let edge = middle / (1.0 + before.dot(after)).max(0.4) * half * side;
+        (way[n] + edge, cell * if middle.dot(after) * side < 0.0 { 0.16 } else { 0.05 })
+    };
+    let turns = 1..way.len() - 1;
+    out.extend(turns.clone().map(|n| bend(n, 1.0)));
     out.extend([
         (neck + b * half, cell * 0.03),
         (neck + b * wing, cell * 0.075),
@@ -396,7 +405,7 @@ fn arrow(knight: Knight, from: Pos2, to: Pos2, cell: f32) -> Vec<(Pos2, f32)> {
         (neck - b * wing, cell * 0.075),
         (neck - b * half, cell * 0.03),
     ]);
-    out.extend(bend(-1.0));
+    out.extend(turns.rev().map(|n| bend(n, -1.0)));
     out
 }
 
@@ -457,31 +466,30 @@ enum Choice {
     Piece(Piece),
 }
 
-fn promotion_menu(ui: &Ui, board: Rect, target: Rect, color: Color) -> Choice {
+fn promotion_menu(ui: &Ui, area: Rect, target: Rect, color: Color, board: &Board) -> Choice {
     let cell = target.width();
-    ui.painter().rect_filled(board, 0.0, Color32::from_black_alpha(110));
-    // Down from the top edge, up from the bottom one.
-    let step = if target.center().y < board.center().y { cell } else { -cell };
+    ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha(110));
+    // Down from the top edge, up from the bottom one, and on in the next column towards the middle.
+    let step = if target.center().y < area.center().y { cell } else { -cell };
+    let aside = if target.center().x < area.center().x { cell } else { -cell };
     let mut choice = Choice::Open;
-    for (i, piece) in [Piece::Queen, Piece::Knight, Piece::Rook, Piece::Bishop].into_iter().enumerate() {
-        let rect = target.translate(vec2(0.0, step * i as f32));
+    let mut shown = target;
+    for (i, piece) in board.promotions().enumerate() {
+        let rect = target.translate(vec2(aside * (i / 8) as f32, step * (i % 8) as f32));
+        shown = shown.union(rect);
         // Above the squares, which were laid out earlier this frame.
         let response = ui.interact(rect, ui.scope_id().with(("promote", i)), Sense::click());
-        let name = format!("Promote to {}", piece_name(piece));
+        let name = format!("Promote to {}", board.name(piece));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
         ui.painter().rect_filled(rect, 0.0, if response.hovered() { LIGHT } else { DARK });
-        paint_piece(ui.painter(), rect, piece, color);
+        paint_piece(ui.painter(), rect, piece, color, board.kinds());
         if response.clicked() {
             choice = Choice::Piece(piece);
         }
     }
     let away = ui.input(|i| {
         i.key_pressed(egui::Key::Escape)
-            || (i.pointer.primary_clicked()
-                && i.pointer.interact_pos().is_some_and(|p| {
-                    (p.x - target.center().x).abs() > cell / 2.0
-                        || (p.y - target.center().y) * step.signum() > cell * 3.5
-                }))
+            || (i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| !shown.contains(p)))
     });
     if away && matches!(choice, Choice::Open) { Choice::Cancel } else { choice }
 }
@@ -496,22 +504,34 @@ mod tests {
             let ring = points.iter().zip(points.iter().cycle().skip(1));
             (ring.map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f32>() / 2.0).abs()
         };
+        let check = |way: &[Pos2]| {
+            let shape = rounded(&arrow(way, 80.0));
+            let filled: f32 = triangles(&shape).iter().map(|t| size(&t.map(|n| shape[n as usize]))).sum();
+            assert!((filled - size(&shape)).abs() < 1.0, "{way:?}: {filled} instead of {}", size(&shape));
+        };
         // Straight, diagonal, long, and all eight ways of a knight.
         let knight = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)];
         for (x, y) in [(1, 0), (0, -1), (3, 3), (-7, 7), (0, 7)].into_iter().chain(knight) {
             let from = pos2(400.0, 400.0);
             for way in Knight::ALL {
-                let shape = rounded(&arrow(way, from, from + vec2(x as f32, y as f32) * 80.0, 80.0));
-                let filled: f32 = triangles(&shape).iter().map(|t| size(&t.map(|n| shape[n as usize]))).sum();
-                assert!((filled - size(&shape)).abs() < 1.0, "{way:?} {x} {y}: {filled} instead of {}", size(&shape));
+                check(&way.way(from, from + vec2(x as f32, y as f32) * 80.0, 80.0));
             }
+        }
+        // As fairy pieces may go: round several corners, slanted, and sharply back.
+        for steps in [&[(0, 2), (1, 2), (1, 3)][..], &[(1, 1), (3, 1), (3, -2), (2, -2)], &[(1, 1), (0, 2), (1, 3)], &[(2, 0), (1, 1)]] {
+            let from = pos2(400.0, 400.0);
+            let points: Vec<_> = steps.iter().map(|(x, y)| from + vec2(*x as f32, *y as f32) * 80.0).collect();
+            check(&[&[from], &points[..]].concat());
         }
     }
 
     #[test]
     fn knights_turn_as_chosen() {
         let from = pos2(100.0, 100.0);
-        let turn = |way: Knight, x: f32, y: f32| way.turn(from, from + vec2(x, y) * 10.0, 10.0).map(|p| ((p - from) / 10.0).round());
+        let turn = |way: Knight, x: f32, y: f32| {
+            let way = way.way(from, from + vec2(x, y) * 10.0, 10.0);
+            (way.len() == 3).then(|| ((way[1] - from) / 10.0).round())
+        };
         assert_eq!(turn(Knight::LongFirst, 1.0, -2.0), Some(vec2(0.0, -2.0)));
         assert_eq!(turn(Knight::LongFirst, -2.0, 1.0), Some(vec2(-2.0, 0.0)));
         assert_eq!(turn(Knight::ShortFirst, 1.0, -2.0), Some(vec2(1.0, 0.0)));

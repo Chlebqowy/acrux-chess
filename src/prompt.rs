@@ -1,7 +1,8 @@
 //! What an agent is told, and how its answer is read. Every prompt carries the whole game, so an
 //! agent whose session was restarted (after a takeback, say) knows as much as one that was there.
 
-use crate::game::{Game, Special, color_name, en_passant_captures, en_passant_square, piece_name};
+use crate::game::{Game, Special, color_name, en_passant_captures, en_passant_square};
+use crate::game::kind::{Kind, Route};
 use cozy_chess::{Color, File, Rank, Square};
 use std::fmt::Write;
 
@@ -191,10 +192,12 @@ fn quote(lines: &[String]) -> String {
 /// The position and everything about the past that affects which moves and results are possible.
 pub fn describe(game: &Game) -> String {
     let mut out = String::new();
+    out += &fairies(game.start().kinds());
     if !game.is_standard_start() {
         let _ = writeln!(out, "Starting position (FEN): {}", game.start());
     }
     // Whether a move was legal isn't told: it would show that they aren't checked.
+    let name = |piece| game.board().name(piece);
     let moves = game.movetext();
     let _ = writeln!(out, "Moves so far: {}", if moves.is_empty() { "none" } else { &moves });
     if let Some(last) = game.moves().last() {
@@ -203,16 +206,16 @@ pub fn describe(game: &Game) -> String {
             Special::CastleLong => ", castling queenside".to_owned(),
             Special::EnPassant(taken) => format!(", taking the pawn on {taken} en passant"),
             Special::Promotion(piece) => {
-                let took = last.captured.map(|c| format!(", taking a {}", piece_name(c))).unwrap_or_default();
-                format!("{took}, promoting to a {}", piece_name(piece))
+                let took = last.captured.map(|c| format!(", taking a {}", name(c))).unwrap_or_default();
+                format!("{took}, promoting to a {}", name(piece))
             }
-            Special::None => last.captured.map(|c| format!(", taking a {}", piece_name(c))).unwrap_or_default(),
+            Special::None => last.captured.map(|c| format!(", taking a {}", name(c))).unwrap_or_default(),
         };
         let from = if last.new { String::new() } else { format!("{} ", last.from) };
         let _ = writeln!(
             out,
             "Last move: {} played {} ({} {from}to {}{what})",
-            color_name(last.by), last.san, piece_name(last.piece), last.to
+            color_name(last.by), last.san, name(last.piece), last.to
         );
     }
     let _ = write!(out, "FEN: {}\n\n{}\n", game.fen(), diagram(game));
@@ -221,7 +224,7 @@ pub fn describe(game: &Game) -> String {
         .into_iter()
         .map(|color| {
             let r = game.board().castle_rights(color);
-            let sides = match (r.short.is_some(), r.long.is_some()) {
+            let sides = match (r.short, r.long) {
                 (true, true) => "kingside and queenside",
                 (true, false) => "kingside only",
                 (false, true) => "queenside only",
@@ -248,15 +251,81 @@ pub fn describe(game: &Game) -> String {
     out
 }
 
+/// What the pieces can do that no one knows from chess.
+fn fairies(kinds: &[Kind]) -> String {
+    if kinds.is_empty() {
+        return String::new();
+    }
+    let mut out = "This game has pieces of its own besides the usual ones. Their moves are given as (files, ranks) from \
+                   the square they stand on: files count towards the h-file, negative ones towards the a-file; ranks \
+                   count forward, which is up the board for White and down for Black.\n"
+        .to_owned();
+    for kind in kinds {
+        let _ = writeln!(
+            out,
+            "- {}, written {} (black: {}), worth about {} points. It moves {}. {}",
+            kind.name,
+            kind.letter,
+            kind.letter.to_ascii_lowercase(),
+            kind.value(),
+            ways(&kind.moves),
+            match &kind.captures {
+                None => "It captures the same way.".to_owned(),
+                Some(captures) => format!("It captures only {}.", ways(captures)),
+            }
+        );
+    }
+    let letter = kinds[0].letter;
+    let _ = writeln!(
+        out,
+        "Their moves are written like any other: {letter}c3 or, in UCI, a1c3. A pawn can also promote to them, for \
+         example e7e8{}.\n",
+        letter.to_ascii_lowercase()
+    );
+    out
+}
+
+fn ways(routes: &[Route]) -> String {
+    let list = |steps: &[(i8, i8)]| steps.iter().map(|(x, y)| format!("({x},{y})")).collect::<Vec<_>>().join(" ");
+    let mut left: Vec<&Route> = routes.iter().collect();
+    let (mut lines, mut leaps, mut walks) = (Vec::new(), Vec::new(), Vec::new());
+    // A slide is a row of straight routes, each one square longer.
+    for (x, y) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)] {
+        let row: Vec<_> = (1..=7).map(|n| Route::straight((x * n, y * n))).take_while(|r| left.contains(&r)).collect();
+        if row.len() > 1 {
+            left.retain(|r| !row.contains(r));
+            lines.push(format!("up to {} squares along ({x},{y})", row.len()));
+        }
+    }
+    for route in left {
+        let way = &route.steps[..route.steps.len() - 1];
+        if route.jumps || way.is_empty() {
+            leaps.push(route.end());
+        } else {
+            walks.push(format!("to {} by way of {}", list(&[route.end()]), list(way)));
+        }
+    }
+    let mut parts = Vec::new();
+    if !lines.is_empty() {
+        parts.push(format!("{}, without passing over a piece", lines.join(", ")));
+    }
+    if !leaps.is_empty() {
+        parts.push(format!("straight to {}, whatever stands between", list(&leaps)));
+    }
+    if !walks.is_empty() {
+        parts.push(format!("{}, where the squares on the way have to be empty", walks.join(", ")));
+    }
+    if parts.is_empty() { "nowhere".into() } else { parts.join("; or ") }
+}
+
 fn diagram(game: &Game) -> String {
     let mut out = String::new();
     for rank in Rank::ALL.into_iter().rev() {
         let _ = write!(out, "{rank} ");
         for file in File::ALL {
             let square = Square::new(file, rank);
-            let c = game.board().piece_on(square).map_or('.', |piece| {
-                let c: char = piece.into();
-                if game.board().color_on(square) == Some(Color::White) { c.to_ascii_uppercase() } else { c }
+            let c = game.board().on(square).map_or('.', |(piece, color)| {
+                if color == Color::White { piece.letter() } else { piece.letter().to_ascii_lowercase() }
             });
             let _ = write!(out, " {c}");
         }
@@ -351,5 +420,26 @@ mod tests {
         g.play("a6a5").unwrap();
         g.play("e1e2").unwrap();
         assert!(describe(&g).contains("White none; Black kingside and queenside"));
+    }
+
+    #[test]
+    fn explains_fairy_pieces() {
+        use crate::game::kind::model;
+        let kind = |letter, name: &str, (moves, captures)| Kind { letter, name: name.into(), look: 0, pictures: Default::default(), value: Some(7), moves, captures };
+        let bent = Route { steps: vec![(0, 1), (1, 1), (1, 2)], jumps: false };
+        let kinds = [kind('A', "Knook", model("Knook")), kind('D', "Dragon", (vec![bent], Some(vec![Route::straight((0, 2))])))];
+        let g = Game::with_kinds("4k3/8/8/8/8/3D4/8/A3K3 w - - 0 1", &kinds).unwrap();
+        let text = move_request(&g, Color::White, true, false, "", &[]);
+        for part in [
+            "- Knook, written A (black: a), worth about 7 points. It moves up to 7 squares along (1,0), up to 7 squares along (0,1)",
+            "; or straight to (1,2) ",
+            "It captures the same way.",
+            "- Dragon, written D (black: d), worth about 7 points. It moves to (1,2) by way of (0,1) (1,1), where the squares on the way have to be empty. It captures only to (0,2) by way of (0,1)",
+            "example e7e8a",
+            "d3e5 (De5)",
+        ] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        assert!(!move_request(&Game::default(), Color::White, true, false, "", &[]).contains("pieces of its own"));
     }
 }

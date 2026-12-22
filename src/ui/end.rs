@@ -4,7 +4,7 @@
 use super::art::paint_player;
 use super::look::{self, BLACK, LINE, WHITE, semibold};
 use super::{ChessApp, review};
-use crate::game::{Game, Outcome, color_name};
+use crate::game::{Outcome, color_name};
 use cozy_chess::Color;
 use egui::{Align, Align2, Area, Button, Color32, FontId, Frame, Id, Layout, Margin, Order, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 
@@ -69,7 +69,7 @@ impl ChessApp {
                     ui.add_space(6.0);
                     review::progress(ui, review);
                 } else {
-                    ui.weak("Add a UCI engine from a player menu to have the moves rated.");
+                    ui.weak(self.table.game.unreviewable().unwrap_or("Add a UCI engine from a player menu to have the moves rated."));
                 }
                 ui.spacing_mut().item_spacing = Vec2::splat(6.0);
                 ui.add_space(4.0);
@@ -90,7 +90,8 @@ impl ChessApp {
             self.start_review(ui.ctx(), review::MILLIS);
         }
         if again {
-            self.restart(Game::default());
+            // From the same set-up.
+            self.restart(self.table.game.after(0));
         }
     }
 

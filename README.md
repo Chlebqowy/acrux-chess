@@ -11,8 +11,8 @@ cargo run --example match -- engine claude 10    # without a window
 
 * **Rules.** Every move, whoever makes it, goes through `Game::play` (`src/game.rs`), which only accepts
   moves from the legal list. Castling, en passant, promotion, mate, stalemate, threefold repetition, the
-  fifty-move rule and dead positions are covered; the generator (cozy-chess) is tested against published
-  perft counts. Threefold and fifty moves end the game without a claim.
+  fifty-move rule and dead positions are covered; the generator (`src/game/position.rs`) is tested against
+  published perft counts and, in random games, against cozy-chess. Threefold and fifty moves end the game without a claim.
 * **Agents** run through [Acrux](https://github.com/Chlebqowy/acrux)'s backends, pinned by commit in
   `Cargo.toml`. Each request carries the whole game: moves, last move, diagram, FEN, castling rights, en
   passant, draw counters and legal moves. An illegal answer is refused with the reason, up to five times.
@@ -25,6 +25,16 @@ cargo run --example match -- engine claude 10    # without a window
 Right-drag draws an arrow and right-click circles a square; repeat to remove one, left-click to clear all.
 "Arrows" sets how a knight's arrow goes: 2 squares then 1, 1 then 2, or straight. With
 "Snap to legal moves", an arrow drawn from a piece ends on the nearest square it can go to. The app remembers both.
+
+**Fairy pieces.** "Pieces" opens a 15 by 15 board with your piece in the middle. Drag from it along the way it goes, or
+click a square to go there straight; "Repeat" mirrors that in up to eight directions, and "Stops anywhere on the way" makes
+it a line. A way is blocked by pieces on its squares unless it jumps. Captures can be drawn separately. Arrows follow what you
+drew; where several ways lead to a square, "Choose arrows" picks one. A piece can begin with the moves of another (rook,
+knook, archbishop, ...), has one of nine figures or a picture of your own (SVG, PNG, JPEG or WebP), and is worth what
+you say or what its reach suggests. Agents are told what each piece can do.
+
+**Set-ups.** The other half of that screen: put pieces anywhere, save the position by name, and play from it. Both are kept
+in `~/.local/state/acrux-chess/fairy.json`. A game keeps the moves its pieces began with.
 
 **Review** (when a game is over) has an engine judge every move: chances and accuracy after lichess's formulas,
 errors with the better move, and arrow keys to step through.

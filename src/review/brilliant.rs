@@ -1,7 +1,7 @@
 //! Finds sacrifices by playing the captures through on the board.
 
-use crate::game::{Game, Played, piece_value};
-use cozy_chess::{Board, Color, Move, Piece, Square};
+use crate::game::{Board, Game, Move, Piece, Played};
+use cozy_chess::{Color, Square};
 
 /// From how many points on a loss is a sacrifice: a rook for a knight, or any piece for a pawn.
 const STAKE: i32 = 2;
@@ -12,7 +12,7 @@ pub fn is_sacrifice(before: &Game, after: &Game, played: &Played) -> bool {
         return false;
     }
     let us = played.by;
-    let gained = played.captured.map_or(0, piece_value);
+    let gained = played.captured.map_or(0, |p| before.board().value(p));
     if offered(after.board(), us) - gained < STAKE {
         return false;
     }
@@ -20,47 +20,44 @@ pub fn is_sacrifice(before: &Game, after: &Game, played: &Played) -> bool {
     before.legal().iter().any(|l| {
         let mut board = before.board().clone();
         let gained = if board.color_on(l.mv.to) == Some(!us) { value_on(&board, l.mv.to) } else { 0 };
-        board.play_unchecked(l.mv);
+        board.play(l.mv);
         offered(&board, us) - gained < STAKE
     })
 }
 
 /// Whether the move simply took a piece that wasn't, or was badly, protected.
 pub fn is_free_capture(after: &Game, played: &Played) -> bool {
-    played.captured.is_some_and(|taken| piece_value(taken) - exchange(after.board(), played.to) >= STAKE)
+    played.captured.is_some_and(|taken| after.board().value(taken) - exchange(after.board(), played.to) >= STAKE)
 }
 
 /// The most that the side to move can win by captures on one square where a piece of `us` stands.
 /// Pawns don't count: giving one is a gambit, not a sacrifice worth two exclamation marks.
 fn offered(board: &Board, us: Color) -> i32 {
-    let pieces = board.colors(us) & !board.pieces(Piece::Pawn) & !board.pieces(Piece::King);
-    pieces.into_iter().map(|square| exchange(board, square)).max().unwrap_or(0)
+    let pieces = board.pieces().filter(|(_, piece, color)| *color == us && !matches!(piece, Piece::Pawn | Piece::King));
+    pieces.map(|(square, ..)| exchange(board, square)).max().unwrap_or(0)
 }
 
 /// What the side to move wins on `square` if both sides keep taking there with their cheapest piece
 /// and stop when it no longer pays. Only legal captures count, so pins and checks are respected.
 fn exchange(board: &Board, square: Square) -> i32 {
-    let mut cheapest: Option<(i32, Move)> = None;
-    board.generate_moves(|moves| {
-        // Castling is written as taking one's own rook.
-        if moves.to.has(square) && board.color_on(square) == Some(!board.side_to_move()) {
-            let value = if moves.piece == Piece::King { 100 } else { piece_value(moves.piece) };
-            if cheapest.is_none_or(|(best, _)| value < best) {
-                let mv = moves.into_iter().find(|m| m.to == square && m.promotion.is_none_or(|p| p == Piece::Queen));
-                cheapest = mv.map(|mv| (value, mv)).or(cheapest);
-            }
-        }
-        false
-    });
-    let Some((_, mv)) = cheapest else { return 0 };
+    if board.color_on(square) != Some(!board.side_to_move()) {
+        return 0;
+    }
+    let cost = |mv: &Move| match board.piece_on(mv.from) {
+        Some(Piece::King) => 100,
+        Some(piece) => board.value(piece),
+        None => 0,
+    };
+    let takes = |mv: &Move| mv.to == square && mv.promotion.is_none_or(|p| p == Piece::Queen);
+    let Some(mv) = board.moves().into_iter().filter(takes).min_by_key(cost) else { return 0 };
     let won = value_on(board, square);
     let mut next = board.clone();
-    next.play_unchecked(mv);
+    next.play(mv);
     (won - exchange(&next, square)).max(0)
 }
 
 fn value_on(board: &Board, square: Square) -> i32 {
-    board.piece_on(square).map_or(0, piece_value)
+    board.piece_on(square).map_or(0, |p| board.value(p))
 }
 
 #[cfg(test)]

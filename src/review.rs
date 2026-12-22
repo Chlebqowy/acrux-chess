@@ -3,10 +3,10 @@
 //! (https://lichess.org/page/accuracy); the verdicts and their limits follow chess.com's
 //! (https://support.chess.com/en/articles/8572705).
 
-use crate::game::{Game, Outcome, Special};
+use crate::game::{Game, Outcome, Piece, Special};
 use crate::player::engine::{Engine, Found, Line, Score};
 use cozy_chess::util::parse_san_move;
-use cozy_chess::{Board, Color, Piece, Square};
+use cozy_chess::{Color, Square};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, mpsc};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -295,7 +295,7 @@ async fn analyse(
     let mut previous: Option<(Game, Eval)> = None;
     while let Some((n, game)) = queue.recv().await {
         in_book &= game.is_standard_start() && game.moves().last().is_none_or(|m| m.legal);
-        let opening = openings.get(&game.board().hash_without_ep()).copied().filter(|_| in_book);
+        let opening = openings.get(&game.board().key()).copied().filter(|_| in_book);
         in_book &= n == 0 || opening.is_some();
         let mut eval = evaluate(&mut engine, &game, millis).await?;
         eval.opening = opening;
@@ -469,10 +469,12 @@ fn is_gift(verdict: Verdict) -> bool {
     matches!(verdict, Verdict::Mistake | Verdict::Miss | Verdict::Blunder | Verdict::Illegal)
 }
 
-/// Every position of the openings lichess lists (CC0), by hash, with the name where a line ends.
-fn openings() -> &'static HashMap<u64, &'static str> {
-    static ALL: OnceLock<HashMap<u64, &'static str>> = OnceLock::new();
+/// Every position of the openings lichess lists (CC0), by [`crate::game::Board::key`], with the name where a line ends.
+fn openings() -> &'static HashMap<String, &'static str> {
+    static ALL: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
     ALL.get_or_init(|| {
+        // cozy-chess reads the thousands of lines faster than our own board, whose moves come with their names.
+        let key = |board: &cozy_chess::Board| board.to_string().split(' ').take(3).collect::<Vec<_>>().join(" ");
         let mut all = HashMap::new();
         for file in [
             include_str!("../assets/openings/a.tsv"),
@@ -484,13 +486,13 @@ fn openings() -> &'static HashMap<u64, &'static str> {
             for line in file.lines().skip(1) {
                 let mut columns = line.split('\t').skip(1);
                 let (Some(name), Some(moves)) = (columns.next(), columns.next()) else { continue };
-                let mut board = Board::default();
+                let mut board = cozy_chess::Board::default();
                 for san in moves.split_whitespace().filter(|w| !w.ends_with('.')) {
                     let Ok(mv) = parse_san_move(&board, san) else { break };
                     board.play_unchecked(mv);
-                    all.entry(board.hash_without_ep()).or_insert("");
+                    all.entry(key(&board)).or_insert("");
                 }
-                all.insert(board.hash_without_ep(), name);
+                all.insert(key(&board), name);
             }
         }
         all
@@ -601,10 +603,10 @@ mod tests {
         for m in ["e4", "e5", "Nf3", "Nc6", "Bb5"] {
             g.play(m).unwrap();
         }
-        assert_eq!(book.get(&g.board().hash_without_ep()), Some(&"Ruy Lopez"));
+        assert_eq!(book.get(&g.board().key()), Some(&"Ruy Lopez"));
         g.play("h5").unwrap();
         g.play("Ke2").unwrap();
-        assert!(!book.contains_key(&g.board().hash_without_ep()));
+        assert!(!book.contains_key(&g.board().key()));
     }
 
     #[test]

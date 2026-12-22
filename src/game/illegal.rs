@@ -1,9 +1,11 @@
 //! Playing without the rules: the piece goes where it was told to, and one that isn't there appears. Engines and the rest of the app
 //! still need a position with one king each, so a move that costs a king ends the game instead.
 
-use super::explain::attacked_on;
-use super::Game;
-use cozy_chess::{BitBoard, Board, BoardBuilder, Color, File, Piece, Rank, Square};
+use super::{Board, Game, Piece};
+use cozy_chess::{Color, File, Rank, Square};
+
+/// How many pieces a side can have when new ones appear. Some engines crash with more.
+const MOST: usize = 16;
 
 /// Where the moved piece comes from.
 enum Source {
@@ -40,21 +42,20 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
         Source::Nowhere(piece) => (to, piece, us, true),
         Source::Square(from) if from == to => return Err(format!("{raw} doesn't move anything")),
         Source::Square(from) => {
-            let found = board.piece_on(from).zip(board.color_on(from));
-            let (piece, owner) = found.ok_or_else(|| format!("There is no piece on {from}"))?;
+            let (piece, owner) = board.on(from).ok_or_else(|| format!("There is no piece on {from}"))?;
             (from, piece, owner, false)
         }
     };
 
-    let mut next = BoardBuilder::from_board(board);
+    let mut next = board.clone();
     let end = matches!(to.rank(), Rank::First | Rank::Eighth);
     if piece == Piece::Pawn && end && (new || to.rank() != Rank::Eighth.relative_to(owner)) {
         return Err(format!("A pawn can't stand on {to}"));
     }
     let promotion = (piece == Piece::Pawn && end).then(|| wish.unwrap_or(Piece::Queen));
-    let victim = board.piece_on(to).zip(board.color_on(to));
-    *next.square_mut(from) = None;
-    *next.square_mut(to) = Some((promotion.unwrap_or(piece), owner));
+    let victim = board.on(to);
+    next.set(from, None);
+    next.set(to, Some((promotion.unwrap_or(piece), owner)));
 
     // A castling step takes the rook along even when the rules forbid it.
     let home = Rank::First.relative_to(owner);
@@ -66,15 +67,15 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
             _ => None,
         };
         if let Some((rook, beside, san)) = rook
-            && next.square(Square::new(rook, home)) == Some((Piece::Rook, owner))
+            && next.on(Square::new(rook, home)) == Some((Piece::Rook, owner))
         {
-            *next.square_mut(Square::new(rook, home)) = None;
-            *next.square_mut(Square::new(beside, home)) = Some((Piece::Rook, owner));
+            next.set(Square::new(rook, home), None);
+            next.set(Square::new(beside, home), Some((Piece::Rook, owner)));
             castled = Some((san, Square::new(rook, home), Square::new(beside, home)));
         }
     }
 
-    let letter = |p: Piece| if p == Piece::Pawn { String::new() } else { char::from(p).to_ascii_uppercase().to_string() };
+    let letter = |p: Piece| if p == Piece::Pawn { String::new() } else { p.letter().to_string() };
     let takes = victim.is_some_and(|(_, color)| color != owner);
     let become_ = promotion.map(|p| format!("={}", letter(p))).unwrap_or_default();
     let left = if new { "--".to_owned() } else { from.to_string() };
@@ -98,7 +99,7 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
         |(san, ..)| san.to_owned(),
     );
     let uci = if new {
-        format!("{}@{to}", char::from(piece).to_ascii_uppercase())
+        format!("{}@{to}", piece.letter())
     } else {
         format!("{from}{to}{}", promotion.map(|p| p.to_string()).unwrap_or_default())
     };
@@ -112,28 +113,28 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
         piece,
         captured: victim.filter(|(_, color)| *color != us).map(|(p, _)| p),
         promotion,
-        result: settle(board, next, us, new || piece == Piece::Pawn || victim.is_some())?,
+        result: settle(next, us, new || piece == Piece::Pawn || victim.is_some())?,
     })
 }
 
 /// As much of the starting square as an ordinary move would need, so that it is clear which piece moved.
 fn origin(board: &Board, us: Color, (piece, owner): (Piece, Color), from: Square, to: Square, takes: bool) -> String {
-    let others = board.colored_pieces(owner, piece) & !from.bitboard();
-    let alone = |line: BitBoard| (others & line).is_empty();
+    let others: Vec<_> = board.squares_of(owner, piece).into_iter().filter(|s| *s != from).collect();
+    let (file, rank) = (others.iter().all(|s| s.file() != from.file()), others.iter().all(|s| s.rank() != from.rank()));
     if owner != us {
         // Without it, this would read as one's own piece.
         from.to_string()
     } else if piece == Piece::Pawn {
         match (from.file() == to.file(), takes) {
-            (true, false) if alone(from.file().bitboard()) => String::new(),
-            (false, true) if alone(from.file().bitboard()) => from.file().to_string(),
+            (true, false) if file => String::new(),
+            (false, true) if file => from.file().to_string(),
             _ => from.to_string(),
         }
     } else if others.is_empty() {
         String::new()
-    } else if alone(from.file().bitboard()) {
+    } else if file {
         from.file().to_string()
-    } else if alone(from.rank().bitboard()) {
+    } else if rank {
         from.rank().to_string()
     } else {
         from.to_string()
@@ -145,24 +146,19 @@ fn origin(board: &Board, us: Color, (piece, owner): (Piece, Color), from: Square
 fn squares(board: &Board, us: Color, raw: &str) -> Option<(Source, Square, Option<Piece>)> {
     let home = Rank::First.relative_to(us);
     match raw.to_ascii_uppercase().replace('0', "O").as_str() {
-        "O-O" => return Some((Source::Square(board.king(us)), Square::new(File::G, home), None)),
-        "O-O-O" => return Some((Source::Square(board.king(us)), Square::new(File::C, home), None)),
+        "O-O" => return Some((Source::Square(board.king(us)?), Square::new(File::G, home), None)),
+        "O-O-O" => return Some((Source::Square(board.king(us)?), Square::new(File::C, home), None)),
         _ => {}
     }
     if !raw.is_ascii() {
         return None;
     }
     if let Some((piece, to)) = raw.split_once('@') {
-        return Some((Source::Nowhere(named(piece.chars().next()?)?), to.to_ascii_lowercase().parse().ok()?, None));
+        return Some((Source::Nowhere(board.named(piece.chars().next()?)?), to.to_ascii_lowercase().parse().ok()?, None));
     }
     let plain = raw.replace(['x', '-', '='], "");
-    let promotion = |rest: &str| match rest.to_ascii_lowercase().as_str() {
-        "" => Some(None),
-        "q" => Some(Some(Piece::Queen)),
-        "r" => Some(Some(Piece::Rook)),
-        "b" => Some(Some(Piece::Bishop)),
-        "n" => Some(Some(Piece::Knight)),
-        _ => None,
+    let promotion = |rest: &str| {
+        if rest.is_empty() { Some(None) } else { board.promotions().find(|p| rest.eq_ignore_ascii_case(&p.to_string())).map(Some) }
     };
     let lower = plain.to_ascii_lowercase();
     // `d1f7`, and `Qd1f7`, whose letter says nothing new.
@@ -172,21 +168,21 @@ fn squares(board: &Board, us: Color, raw: &str) -> Option<(Source, Square, Optio
         {
             let wish = promotion(&text[4..])?;
             // With an empty square there, only the letter says which piece was meant.
-            let missing = plain.chars().next().and_then(named).filter(|_| text.len() < lower.len() && board.piece_on(from).is_none());
+            let missing = plain.chars().next().and_then(|c| board.named(c)).filter(|_| text.len() < lower.len() && board.piece_on(from).is_none());
             return Some((missing.map_or(Source::Square(from), Source::Nowhere), to, wish));
         }
     }
-    let (piece, rest) = named(plain.chars().next()?).map_or((Piece::Pawn, plain.as_str()), |p| (p, &plain[1..]));
+    let (piece, rest) = board.named(plain.chars().next()?).map_or((Piece::Pawn, plain.as_str()), |p| (p, &plain[1..]));
     // What is left is an optional file or rank, the target, and perhaps a promotion.
     let at = rest.find(|c: char| c.is_ascii_digit() && c != '9' && c != '0').filter(|i| *i > 0)?;
     let at = if rest.get(at - 1..=at)?.parse::<Square>().is_ok() { at - 1 } else { return None };
     let to = rest.get(at..at + 2)?.parse().ok()?;
-    let mut candidates = board.colored_pieces(us, piece);
+    let mut candidates = board.squares_of(us, piece);
     for c in rest[..at].chars() {
         if let Ok(file) = File::try_from(c) {
-            candidates &= file.bitboard();
+            candidates.retain(|s| s.file() == file);
         } else if let Ok(rank) = Rank::try_from(c) {
-            candidates &= rank.bitboard();
+            candidates.retain(|s| s.rank() == rank);
         }
     }
     let mut candidates = candidates.into_iter();
@@ -195,48 +191,23 @@ fn squares(board: &Board, us: Color, raw: &str) -> Option<(Source, Square, Optio
     candidates.next().is_none().then_some((Source::Square(from), to, wish))
 }
 
-fn named(letter: char) -> Option<Piece> {
-    Some(match letter {
-        'K' => Piece::King,
-        'Q' => Piece::Queen,
-        'R' => Piece::Rook,
-        'B' => Piece::Bishop,
-        'N' => Piece::Knight,
-        'P' => Piece::Pawn,
-        _ => return None,
-    })
-}
-
-fn settle(old: &Board, mut next: BoardBuilder, us: Color, resets: bool) -> Result<Result<Board, Color>, String> {
-    let of = |color: Color, piece: Piece| {
-        Square::ALL
-            .into_iter()
-            .filter(|s| next.square(*s) == Some((piece, color)))
-            .fold(BitBoard::EMPTY, |all, s| all | s.bitboard())
-    };
-    let all = Color::ALL.into_iter().flat_map(|c| Piece::ALL.map(|p| of(c, p))).fold(BitBoard::EMPTY, |a, b| a | b);
+/// The position after a forced move, or who lost their king.
+fn settle(mut next: Board, us: Color, resets: bool) -> Result<Result<Board, Color>, String> {
     for color in [!us, us] {
-        if of(color, Piece::King).is_empty() {
+        if next.king(color).is_none() {
             return Ok(Err(color));
         }
     }
-    let king = of(us, Piece::King).into_iter().next();
-    if king.is_some_and(|king| attacked_on(&of, all, king, !us)) {
+    if next.king(us).is_some_and(|king| next.attacked(king, !us)) {
         return Ok(Err(us));
     }
-
-    for color in Color::ALL {
-        let home = Rank::First.relative_to(color);
-        let at_home = |file, piece| next.square(Square::new(file, home)) == Some((piece, color));
-        let king = at_home(File::E, Piece::King);
-        let (short, long) = (king && at_home(File::H, Piece::Rook), king && at_home(File::A, Piece::Rook));
-        let rights = next.castle_rights_mut(color);
-        rights.short = rights.short.filter(|_| short);
-        rights.long = rights.long.filter(|_| long);
+    let kings = Color::ALL.into_iter().map(|c| next.count(c, Piece::King)).max();
+    let most = Color::ALL.into_iter().map(|c| next.pieces().filter(|p| p.2 == c).count()).max();
+    if kings > Some(1) || most > Some(MOST) {
+        return Err("No game can go on from that position".into());
     }
-    next.en_passant = None;
-    next.halfmove_clock = if resets { 0 } else { (old.halfmove_clock() + 1).min(100) };
-    next.fullmove_number = old.fullmove_number() + u16::from(us == Color::Black);
-    next.side_to_move = !us;
-    next.build().map(Ok).map_err(|_| "No game can go on from that position".into())
+    next.drop_lost_rights();
+    next.forget_en_passant();
+    next.pass(resets);
+    Ok(Ok(next))
 }

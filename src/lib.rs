@@ -2,6 +2,7 @@
 //!
 //! * [`game`]: the rules. Every move goes through `Game::play`.
 //! * [`prompt`]: what agents are told, and how their answers are read.
+//! * [`library`]: the fairy pieces and set-ups someone made.
 //! * [`player`]: the workers behind agents (Acrux's backends) and engines (UCI).
 //! * [`review`]: an engine's judgement of a game's moves.
 //! * [`save`]: keeps the unfinished game on disk.
@@ -11,6 +12,7 @@
 //! * [`usage`]: how much of their plans the agents have used.
 
 pub mod game;
+pub mod library;
 pub mod player;
 pub mod prompt;
 pub mod review;

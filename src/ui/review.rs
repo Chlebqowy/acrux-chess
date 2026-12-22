@@ -49,7 +49,11 @@ impl ChessApp {
         }
     }
 
-    fn reviewer(&self) -> Option<&Found> {
+    /// `None` too if it couldn't make sense of the game.
+    pub(super) fn reviewer(&self) -> Option<&Found> {
+        if self.table.game.unreviewable().is_some() {
+            return None;
+        }
         self.engines.iter().find(|e| e.name.to_lowercase().contains("stockfish")).or(self.engines.first())
     }
 
@@ -57,7 +61,9 @@ impl ChessApp {
         // While a person is still playing, an engine's opinion is help, so only the live review gives it.
         let over = self.table.game.outcome().is_some() || self.table.waiting();
         let ready = (over || self.review.is_some()) && !self.table.game.moves().is_empty() && self.reviewer().is_some();
-        let why = if self.reviewer().is_none() {
+        let why = if let Some(why) = self.table.game.unreviewable() {
+            why
+        } else if self.reviewer().is_none() {
             "Needs a UCI engine: add one from a player menu"
         } else {
             "Available when the game is over"

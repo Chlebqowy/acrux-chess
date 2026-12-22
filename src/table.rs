@@ -613,6 +613,11 @@ impl Table {
         let briefing = prompt::briefing(side, &self.seat(!side).described(), self.chat_partner().is_some(), self.checked(), &chat);
         let ask = Ask { id, briefing, prompt, position: self.game.uci_position() };
 
+        let engine = matches!(self.seat(side), Seat::Engine { .. });
+        if let Some(why) = self.game.beyond_engines().filter(|_| engine) {
+            self.trouble = Some(format!("{} can't play here: {why}", self.seat(side).name()));
+            return;
+        }
         self.live[side as usize] = Live::default();
         if self.workers[side as usize].is_none() {
             self.workers[side as usize] = Worker::spawn(&self.rt, &self.seats[side as usize], self.reporter.clone());

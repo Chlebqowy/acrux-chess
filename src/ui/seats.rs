@@ -4,7 +4,7 @@ use super::board::{DARK, LIGHT};
 use super::look::{self, OUTLINE, WHITE};
 use super::art::{paint_icon, paint_player};
 use super::{ChessApp, engine_seat};
-use crate::game::{Game, color_name, piece_name};
+use crate::game::{Game, Piece, color_name};
 use crate::player::Seat;
 use crate::player::agent::efforts;
 use acrux::orbit::backend::BackendKind;
@@ -221,7 +221,7 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
     const SIZE: f32 = 16.0;
     let (taken, lead) = (game.taken(side), game.lead(side));
     let (row, response) = ui.allocate_exact_size(vec2(190.0, SIZE), Sense::hover());
-    let text = describe(side, &taken, lead);
+    let text = describe(game, side, &taken, lead);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
 
     // Equal pieces overlap, so that all fifteen fit.
@@ -230,7 +230,7 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
     for (i, piece) in taken.iter().enumerate() {
         if i > 0 {
             x += match (taken[i - 1] == *piece, piece) {
-                (true, cozy_chess::Piece::Pawn) => 9.0,
+                (true, Piece::Pawn) => 9.0,
                 (true, _) => 12.0,
                 _ => 15.0,
             };
@@ -245,7 +245,7 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
         ui.painter().rect_filled(back, 4.0, square);
         end = back.right() + 6.0;
         for (x, piece) in spots {
-            paint_icon(ui.painter(), row.min + vec2(x, 0.0), SIZE, piece, !side);
+            paint_icon(ui.painter(), row.min + vec2(x, 0.0), SIZE, piece, !side, game.start().kinds());
         }
     }
     if lead != 0 {
@@ -255,8 +255,8 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
     }
 }
 
-fn describe(side: Color, taken: &[cozy_chess::Piece], lead: i32) -> String {
-    let list: Vec<_> = taken.iter().map(|p| piece_name(*p)).collect();
+fn describe(game: &Game, side: Color, taken: &[Piece], lead: i32) -> String {
+    let list: Vec<_> = taken.iter().map(|p| game.board().name(*p)).collect();
     let list = if list.is_empty() { "nothing".to_owned() } else { list.join(", ") };
     let ahead = match lead {
         0 => String::new(),

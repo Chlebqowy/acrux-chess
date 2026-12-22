@@ -22,6 +22,7 @@ mod seats;
 mod speech;
 mod tiles;
 mod usage;
+pub mod workshop;
 
 use board::BoardView;
 
@@ -55,6 +56,7 @@ pub struct ChessApp {
     /// Where the settings are kept, likewise.
     settings: Option<PathBuf>,
     pub speech: speech::Speech,
+    pub workshop: workshop::Workshop,
     /// Off in tests, which mustn't ask anyone's account.
     track_usage: bool,
     /// Usage warnings and how full the plan is.
@@ -84,6 +86,7 @@ impl ChessApp {
         if let Some(folder) = state_dir() {
             app.keep_game(folder.join("game.json"));
             app.keep_settings(folder.join("settings.json"));
+            app.keep_pieces(folder.join("fairy.json"));
         }
         Ok(app)
     }
@@ -116,6 +119,7 @@ impl ChessApp {
             keeper: None,
             settings: None,
             speech: speech::Speech::default(),
+            workshop: workshop::Workshop::default(),
             track_usage: false,
             notices: Vec::new(),
             dismissed: Vec::new(),
@@ -138,6 +142,10 @@ impl ChessApp {
                 ui.radio_value(&mut self.board.knight, way, way.name());
             }
             ui.separator();
+            if self.workshop.has_choices() && ui.button("Fairy pieces' ways…").on_hover_text("Choose which of several ways their arrows follow").clicked() {
+                self.workshop.open_choices();
+                ui.close();
+            }
             ui.checkbox(&mut self.board.snap, "Snap to legal moves")
                 .on_hover_text("An arrow you draw from a piece ends on the nearest square it can go to");
             if (self.board.knight, self.board.snap) != before
@@ -214,7 +222,7 @@ impl ChessApp {
             self.review_button(ui, size);
         });
         ui.horizontal(|ui| {
-            let size = size(4.0);
+            let size = size(5.0);
             if ui.add_sized(size, Button::new("Flip")).clicked() {
                 self.board.flipped = !self.board.flipped;
             }
@@ -229,11 +237,12 @@ impl ChessApp {
                     ui.ctx().copy_text(self.table.game.fen());
                     ui.close();
                 }
+                self.setup_menu(ui);
                 ui.separator();
                 ui.label("Start from a FEN");
                 ui.add(egui::TextEdit::singleline(&mut self.fen).desired_width(320.0));
                 if ui.button("Start").clicked() {
-                    match Game::from_fen(&self.fen) {
+                    match self.workshop.library.start(&self.fen) {
                         Ok(game) => {
                             self.restart(game);
                             self.fen.clear();
@@ -243,6 +252,9 @@ impl ChessApp {
                     ui.close();
                 }
             });
+            if ui.add_sized(size, Button::new("Pieces")).on_hover_text("Draw your own pieces and set up positions").clicked() {
+                self.workshop.open = true;
+            }
         });
     }
 
@@ -284,14 +296,14 @@ impl ChessApp {
             if alone {
                 look::chip(ui, &mut self.table.stepping, "Move by move").on_hover_text("Every move waits for you");
             }
-            ui.add_enabled_ui(!self.engines.is_empty(), |ui| {
+            ui.add_enabled_ui(self.reviewer().is_some(), |ui| {
                 look::chip(ui, &mut self.live, "Live review")
                     .on_hover_text(if alone {
                         "An engine judges each move as it is played"
                     } else {
                         "An engine judges each move as it is played. You also see who stands better, which is a help"
                     })
-                    .on_disabled_hover_text("Needs a UCI engine");
+                    .on_disabled_hover_text(self.table.game.unreviewable().unwrap_or("Needs a UCI engine"));
             });
             // The rest is for games without a person.
             if !alone {
@@ -378,10 +390,17 @@ impl ChessApp {
         if let Some(Err(why)) = self.keeper.as_mut().map(|k| k.keep(&self.table)) {
             self.message = Some(why);
         }
+        self.workshop.keep(ui);
+        self.table.game.restyle(&self.workshop.library.pieces);
         self.follow_end(ui.ctx());
         self.follow_review(ui.ctx());
         if self.reviewing {
             self.show_review(ui);
+            return;
+        }
+
+        if self.workshop.open {
+            self.show_workshop(ui);
             return;
         }
 

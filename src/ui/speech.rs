@@ -3,7 +3,7 @@
 use super::ChessApp;
 use crate::game::color_name;
 use crate::player::Seat;
-use crate::speech::{Kokoro, Speaker, Style, discover};
+use crate::speech::{with_names, Kokoro, Speaker, Style, discover};
 use crate::table::EntryKind;
 use cozy_chess::Color;
 use egui::containers::menu::MenuButton;
@@ -84,13 +84,13 @@ impl ChessApp {
         for entry in new {
             speech.next = entry.id + 1;
             if entry.kind == EntryKind::Said && *self.table.seat(entry.from) != Seat::Human {
-                speaker.say(&entry.text, style(entry.from));
+                speaker.say(&with_names(&entry.text, self.table.game.start().kinds()), style(entry.from));
             }
         }
         for entry in self.table.upcoming() {
             if entry.id >= speech.next_ahead.max(speech.next) && entry.kind == EntryKind::Said {
                 speech.next_ahead = entry.id + 1;
-                speaker.prepare(&entry.text, style(entry.from));
+                speaker.prepare(&with_names(&entry.text, self.table.game.start().kinds()), style(entry.from));
             }
         }
         // Machines wait for the voice, or it would fall behind the board.
