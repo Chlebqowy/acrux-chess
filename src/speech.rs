@@ -327,6 +327,11 @@ pub fn with_names(text: &str, kinds: &[Kind]) -> String {
 /// `c3`, `xc3`, `ac3` or `a1xc3`, and then no more letters.
 fn is_target(text: &str) -> bool {
     let core: String = text.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    // A checker's jumps: `xe5xg7`.
+    let landings: Vec<_> = core.split('x').skip(1).collect();
+    if core.starts_with('x') && landings.len() > 1 {
+        return landings.iter().all(|s| s.len() == 2 && s.parse::<cozy_chess::Square>().is_ok());
+    }
     let Some((from, to)) = core.len().checked_sub(2).map(|n| core.split_at(n)) else { return false };
     let place = |s: &str| s.parse::<cozy_chess::Square>().is_ok();
     let from = from.strip_suffix('x').unwrap_or(from);
@@ -395,6 +400,10 @@ fn spoken_move(text: &str) -> Option<String> {
     let square = |s: &str| {
         matches!(s.as_bytes(), [b'a'..=b'h', b'1'..=b'8']).then(|| format!("{} {}", s[..1].to_uppercase(), &s[1..]))
     };
+    // A checker that jumps several times: `Cxe5xg7`.
+    if let Some((first, last)) = text.rsplit_once('x').filter(|(first, _)| first.contains('x')) {
+        return Some(format!("{} takes {}{end}", spoken_move(first)?, square(last)?));
+    }
     let split = text.len().checked_sub(2)?;
     let target = square(&text[split..])?;
     let head = &text[..split];
@@ -460,11 +469,12 @@ mod tests {
 
     #[test]
     fn says_the_names_of_fairy_pieces() {
-        let mut kind = Kind { letter: 'A', name: "Knook".into(), look: 0, pictures: Default::default(), value: None, moves: Vec::new(), captures: None };
+        let mut kind = Kind { letter: 'A', name: "Knook".into(), look: 0, pictures: Default::default(), rule: Default::default(), value: None, moves: Vec::new(), captures: None };
         let kinds = [kind.clone(), { kind.letter = 'D'; kind.name = "Dragon".into(); kind }];
         for (text, said) in [
             ("After 12. Axe5+ comes Dac3.", "After Knook takes E 5 check comes Dragon A C 3."),
             ("A plan: e8=D, or (Aa1c3)", "A plan: E 8 promotes to Dragon, or Knook A 1 C 3"),
+            ("Then Axe5xg7+!", "Then Knook takes E 5 takes G 7 check!"),
             ("Dear Add, Nf3", "Dear Add, knight F 3"),
         ] {
             assert_eq!(speakable(&with_names(text, &kinds)), said);

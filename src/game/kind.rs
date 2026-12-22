@@ -127,6 +127,19 @@ pub fn between(from: Step, to: Step) -> Vec<Step> {
     (1..=count).map(|n| (from.0 + x.signum() * n, from.1 + y.signum() * n)).collect()
 }
 
+/// What decides where a piece can go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Rule {
+    /// Its routes.
+    #[default]
+    Drawn,
+    /// A man from checkers: diagonally forward by one; it captures by jumping over a piece next to it, and
+    /// goes on while it can. Its routes only show that. On the last row it becomes the piece with this letter.
+    Checker { crown: Option<char> },
+    /// The same, backward too.
+    Crowned,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kind {
     /// A capital among [`LETTERS`].
@@ -137,6 +150,8 @@ pub struct Kind {
     /// Pictures to use instead, for White and Black.
     #[serde(default)]
     pub pictures: [Option<PathBuf>; 2],
+    #[serde(default)]
+    pub rule: Rule,
     /// `None` leaves it to [`Kind::estimate`].
     pub value: Option<i32>,
     /// If two lead to the same square, arrows follow the first.
@@ -192,7 +207,7 @@ impl Kind {
     /// The same moves, whatever the piece is called and looks like.
     pub fn moves_like(&self, other: &Self) -> bool {
         let same = |a: &[Route], b: &[Route]| a.len() == b.len() && a.iter().all(|r| b.contains(r));
-        same(&self.moves, &other.moves) && same(self.captures(), other.captures())
+        self.rule == other.rule && same(&self.moves, &other.moves) && same(self.captures(), other.captures())
     }
 
     /// The squares its arrow turns at, and its end, from the piece's square and seen from White.
@@ -202,6 +217,27 @@ impl Kind {
         let route = first.iter().chain(second).find(|r| r.end() == to)?;
         Some(route.corners().into_iter().map(|s| seen(side, s)).collect())
     }
+}
+
+/// A man and its crown, as in English checkers.
+pub fn checkers() -> [Kind; 2] {
+    let kind = |name: &str, look, rule, value, ahead: &[i8]| {
+        let steps = |n: i8| ahead.iter().flat_map(move |y| [-1, 1].map(|x| (x * n, y * n)));
+        Kind {
+            letter: 'C',
+            name: name.into(),
+            look,
+            pictures: Default::default(),
+            rule,
+            value: Some(value),
+            moves: steps(1).map(Route::straight).collect(),
+            captures: Some(steps(2).map(|to| Route { steps: vec![to], jumps: true }).collect()),
+        }
+    };
+    [
+        kind("Checker", 9, Rule::Checker { crown: None }, 2, &[1]),
+        kind("Crowned checker", 10, Rule::Crowned, 4, &[1, -1]),
+    ]
 }
 
 /// Between a side's own view, which routes are drawn in, and White's.

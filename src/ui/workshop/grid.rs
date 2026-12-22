@@ -4,7 +4,7 @@ use super::super::art::paint_piece;
 use super::super::board::paint_mark;
 use super::super::look::OUTLINE;
 use super::{Workshop, checkered, choices};
-use crate::game::kind::{REACH, Route, Step, between};
+use crate::game::kind::{REACH, Route, Rule, Step, between};
 use cozy_chess::Color;
 use egui::{Align2, Color32, PointerButton, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, vec2};
 
@@ -56,8 +56,10 @@ impl Workshop {
                     hovered = Some(step);
                 }
                 if step == (0, 0) {
-                    self.draw(&response, at, center, cell);
-                } else if response.clicked() {
+                    if kind.rule == Rule::Drawn {
+                        self.draw(&response, at, center, cell);
+                    }
+                } else if response.clicked() && kind.rule == Rule::Drawn {
                     if self.choosing { self.next_way(step) } else { self.toggle(step) }
                 }
             }

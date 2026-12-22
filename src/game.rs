@@ -12,7 +12,7 @@ mod fairy_tests;
 #[cfg(test)]
 mod tests;
 
-pub use kind::{Kind, Kinds, Piece};
+pub use kind::{Kind, Kinds, Piece, Rule};
 pub use position::{Board, Move};
 
 /// Marks an illegal move in a PGN, as a PGN comment.
@@ -51,6 +51,8 @@ pub struct Played {
     pub new: bool,
     pub piece: Piece,
     pub captured: Option<Piece>,
+    /// What a checker took besides.
+    pub more: Vec<Piece>,
     pub special: Special,
     /// `false` for a move that was played although the rules forbid it.
     pub legal: bool,
@@ -222,6 +224,11 @@ impl Game {
         if let Some(found) = spelled.or_else(|| self.legal.iter().find(|l| l.uci == lower && !self.names_rank(raw))) {
             return Ok(found.clone());
         }
+        // A checker's jumps by their two ends, if that is clear.
+        let mut ends = self.legal.iter().filter(|l| l.mv.jumps.is_some() && format!("{}{}", l.mv.from, l.mv.to) == lower);
+        if let (Some(found), None) = (ends.next(), ends.next()) {
+            return Ok(found.clone());
+        }
         // Over-specified SAN, such as `Ng1f3` where `Nf3` is enough.
         if let Some(found) = self.specified(&san) {
             return Ok(found.clone());
@@ -271,10 +278,17 @@ impl Game {
         let piece = before.piece_on(legal.mv.from).unwrap_or(Piece::Pawn);
         let files = legal.mv.to.file() as i8 - legal.mv.from.file() as i8;
         let mut captured = before.piece_on(legal.mv.to);
+        let mut more: Vec<Piece> = legal.mv.jumps.iter().flat_map(|j| j.over(legal.mv.from)).filter_map(|s| before.piece_on(s)).collect();
+        if !more.is_empty() {
+            captured = Some(more.remove(0));
+        }
+        let crowned = before.crowned(piece, by, legal.mv.to);
         let special = if piece == Piece::King && files.abs() == 2 {
             if files > 0 { Special::CastleShort } else { Special::CastleLong }
         } else if let Some(promotion) = legal.mv.promotion {
             Special::Promotion(promotion)
+        } else if crowned != piece {
+            Special::Promotion(crowned)
         } else if piece == Piece::Pawn && captured.is_none() && files != 0 {
             captured = Some(Piece::Pawn);
             Special::EnPassant(Square::new(legal.mv.to.file(), legal.mv.from.rank()))
@@ -284,7 +298,7 @@ impl Game {
 
         self.legal = legal_moves(&after);
         self.positions.push(after);
-        self.moves.push(Played { by, from: legal.mv.from, to: legal.mv.to, uci: legal.uci, shown: legal.san.clone(), san: legal.san, new: false, piece, captured, special, legal: true });
+        self.moves.push(Played { by, from: legal.mv.from, to: legal.mv.to, uci: legal.uci, shown: legal.san.clone(), san: legal.san, new: false, piece, captured, more, special, legal: true });
         Ok(&self.moves[self.moves.len() - 1])
     }
 
@@ -315,6 +329,7 @@ impl Game {
             new: forced.new,
             piece: forced.piece,
             captured: forced.captured,
+            more: forced.more,
             special: forced.promotion.map_or(Special::None, Special::Promotion),
             legal: false,
         });
@@ -363,7 +378,15 @@ impl Game {
                 let home = if side == Color::White { Rank::Second } else { Rank::Seventh };
                 (ahead == 1 && f <= 1) || (ahead == 2 && f == 0 && from.rank() == home)
             }
-            Piece::Fairy(_) => self.board().kind(piece).is_some_and(|k| k.arrow(side, (files, ranks), false).is_some()),
+            Piece::Fairy(_) => self.board().kind(piece).is_some_and(|kind| match kind.rule {
+                Rule::Drawn => kind.arrow(side, (files, ranks), false).is_some(),
+                // One step, or any number of jumps.
+                rule => {
+                    let forward = if side == Color::White { ranks } else { -ranks };
+                    let jumps = f % 2 == 0 && r % 2 == 0 && (f + r) % 4 == 0;
+                    ((f, r) == (1, 1) || jumps) && (rule == Rule::Crowned || (forward > 0 && f <= r))
+                }
+            }),
         }
     }
 
@@ -371,7 +394,12 @@ impl Game {
     /// from `from` in files and ranks. `None` for a chess piece, or where the piece can't go.
     pub fn arrow(&self, before: &[(Square, Square)], from: Square, to: Square) -> Option<Vec<kind::Step>> {
         let (piece, side) = self.board().on(origin(before, from))?;
-        self.board().kind(piece)?.arrow(side, step(from, to), self.board().color_on(to) == Some(!side))
+        let kind = self.board().kind(piece)?;
+        if kind.rule != Rule::Drawn {
+            let jumps = self.legal.iter().find(|l| (l.mv.from, l.mv.to) == (from, to)).and_then(|l| l.mv.jumps)?;
+            return Some(jumps.landings().iter().map(|s| step(from, *s)).collect());
+        }
+        kind.arrow(side, step(from, to), self.board().color_on(to) == Some(!side))
     }
 
     /// Fairy pieces in this game that look or draw their arrows differently now. What they can do stays.
@@ -416,7 +444,7 @@ impl Game {
 
     /// What `by` has taken in this game, most valuable first.
     pub fn taken(&self, by: Color) -> Vec<Piece> {
-        let mut out: Vec<_> = self.moves.iter().filter(|m| m.by == by).filter_map(|m| m.captured).collect();
+        let mut out: Vec<_> = self.moves.iter().filter(|m| m.by == by).flat_map(|m| m.captured.iter().chain(&m.more)).copied().collect();
         out.sort_by_key(|p| std::cmp::Reverse((self.board().value(*p), *p)));
         out
     }

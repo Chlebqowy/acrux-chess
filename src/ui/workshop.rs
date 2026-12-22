@@ -5,7 +5,7 @@ use super::art::{KNOOK, LOOKS, paint_piece, read_picture};
 use super::board::{DARK, LIGHT};
 use super::look::{self, WHITE};
 use super::{ChessApp, backdrop, side_panel};
-use crate::game::kind::{MODELS, Mirror, Route, Step, model};
+use crate::game::kind::{MODELS, Mirror, Route, Rule, Step, model};
 use crate::game::{Kind, Piece, color_name};
 use crate::library::Library;
 use cozy_chess::Color;
@@ -236,6 +236,12 @@ impl Workshop {
             ui.add_enabled_ui(room, |ui| {
                 MenuButton::from_button(Button::new("New piece")).ui(ui, |ui| {
                     ui.weak("Begin with the moves of");
+                    if ui.button("Checker").on_hover_text("Jumps over pieces to take them, as in checkers. It comes with its crowned form").clicked() {
+                        if let Some(n) = self.library.add_checkers() {
+                            self.pick(n);
+                        }
+                        ui.close();
+                    }
                     for name in std::iter::once("Nothing yet").chain(MODELS) {
                         if ui.button(name).clicked() {
                             self.add(name);
@@ -251,6 +257,15 @@ impl Workshop {
             return;
         }
         self.about(ui);
+        let Some(kind) = self.library.pieces.get(self.picked) else { return };
+        if kind.rule != Rule::Drawn {
+            ui.label(
+                "This one plays by the rules of checkers, so there is nothing to draw. It steps diagonally (forward only, \
+                 until it is crowned on the last row) and takes a piece by jumping over it, on and on while it can. \
+                 Unlike in checkers, nobody has to capture. A king that could be jumped over is in check.",
+            );
+            return;
+        }
         self.tools(ui);
     }
 
@@ -263,7 +278,7 @@ impl Workshop {
             _ => from.to_owned(),
         };
         let look = if from == "Knook" { KNOOK } else { count % KNOOK };
-        let kind = Kind { letter: 'A', name, look: look as u8, pictures: Default::default(), value: None, moves, captures };
+        let kind = Kind { letter: 'A', name, look: look as u8, pictures: Default::default(), rule: Default::default(), value: None, moves, captures };
         if let Some(n) = self.library.add(kind) {
             self.pick(n);
         }
@@ -272,7 +287,9 @@ impl Workshop {
     /// Everything about the piece except its moves.
     fn about(&mut self, ui: &mut Ui) {
         let free: Vec<char> = self.library.free_letters().collect();
-        let used = self.library.used_in(self.library.pieces[self.picked].letter).map(str::to_owned);
+        let letter_now = self.library.pieces[self.picked].letter;
+        let used = self.library.used_in(letter_now).map(|setup| format!("It stands in the set-up \"{setup}\""));
+        let used = used.or_else(|| self.library.crowns(letter_now).map(|man| format!("{} becomes this piece on the last row", man.name)));
         let (mut letter, mut delete) = (None, false);
         look::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -289,15 +306,14 @@ impl Workshop {
                     }
                 });
                 menu.response.on_hover_text("Stands for the piece in the notation of moves");
-                let why = used.map(|setup| format!("It stands in the set-up \"{setup}\""));
-                let button = ui.add_enabled(why.is_none(), Button::new("Delete"));
-                delete = button.on_disabled_hover_text(why.unwrap_or_default()).clicked();
+                let button = ui.add_enabled(used.is_none(), Button::new("Delete"));
+                delete = button.on_disabled_hover_text(used.unwrap_or_default()).clicked();
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for (n, (name, _)) in LOOKS.into_iter().enumerate() {
                     let look = Kind { look: n as u8, pictures: Default::default(), ..kind.clone() };
-                    if piece_button(ui, 34.0, look.piece(), Color::White, std::slice::from_ref(&look), kind.look as usize == n && kind.pictures == [None, None], name).clicked() {
+                    if piece_button(ui, 28.0, look.piece(), Color::White, std::slice::from_ref(&look), kind.look as usize == n && kind.pictures == [None, None], name).clicked() {
                         kind.look = n as u8;
                         kind.pictures = Default::default();
                     }

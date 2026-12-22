@@ -33,6 +33,10 @@ drew; where several ways lead to a square, "Choose arrows" picks one. A piece ca
 knook, archbishop, ...), has one of nine figures or a picture of your own (SVG, PNG, JPEG or WebP), and is worth what
 you say or what its reach suggests. Agents are told what each piece can do.
 
+**Checkers.** "New piece" also has a checker, which plays by rules of its own: it steps diagonally forward, takes by
+jumping over pieces, as many as it can in one move, and is crowned on the last row. Capturing isn't compulsory, and a king
+that could be jumped over is in check. A move with several jumps is written with each landing square (`Cxe5xg7`).
+
 **Set-ups.** The other half of that screen: put pieces anywhere, save the position by name, and play from it. Both are kept
 in `~/.local/state/acrux-chess/fairy.json`. A game keeps the moves its pieces began with.
 

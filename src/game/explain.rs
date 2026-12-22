@@ -2,7 +2,7 @@
 
 use super::kind::{Route, seen};
 use super::position::Obstacle;
-use super::{Board, Game, Piece, color_name};
+use super::{Board, Game, Piece, Rule, color_name};
 use cozy_chess::{Color, File, Rank, Square};
 
 pub fn why_illegal(game: &Game, raw: &str, san: &str) -> String {
@@ -70,6 +70,9 @@ pub fn why_illegal(game: &Game, raw: &str, san: &str) -> String {
 /// Goes on from "the rook on a1". Fairy pieces need more of an explanation: nobody knows them by heart.
 fn why_out_of_reach(board: &Board, piece: Piece, us: Color, from: Square, to: Square) -> String {
     let Some(kind) = board.kind(piece) else { return format!("can't reach {to}") };
+    if kind.rule != Rule::Drawn {
+        return format!("can't reach {to}. It {}", crate::prompt::abilities(kind));
+    }
     let step = seen(us, super::step(from, to));
     let takes = board.on(to).is_some();
     let ways = |routes: &[Route]| routes.iter().filter(|r| r.end() == step).cloned().collect::<Vec<_>>();

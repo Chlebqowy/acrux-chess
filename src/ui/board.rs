@@ -184,8 +184,10 @@ impl BoardView {
 
         let mut chosen = None;
         if let (Some(from), Some(to)) = (self.picked, target) {
-            let mut moves = game.legal().iter().filter(|l| l.mv.from == from && l.mv.to == to);
-            if let Some(first) = moves.next() {
+            // Of a checker's ways to the same square, the one that takes most.
+            let moves = game.legal().iter().filter(|l| l.mv.from == from && l.mv.to == to);
+            let longest = |l: &&crate::game::Legal| std::cmp::Reverse(l.mv.jumps.map_or(0, |j| j.landings().len()));
+            if let Some(first) = moves.min_by_key(longest) {
                 if first.mv.promotion.is_some() {
                     self.promoting = Some((from, to));
                 } else {

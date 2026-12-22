@@ -293,7 +293,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("game.json");
         let (moves, captures) = crate::game::kind::model("Knook");
-        let kind = Kind { letter: 'A', name: "Knook".into(), look: 8, pictures: Default::default(), value: Some(8), moves, captures };
+        let kind = Kind { letter: 'A', name: "Knook".into(), look: 8, pictures: Default::default(), rule: Default::default(), value: Some(8), moves, captures };
         let mut t = Table::new(Seat::Human, Seat::Human, Arc::new(|| {})).unwrap();
         t.new_game(Game::with_kinds("4k3/7P/8/8/8/8/8/A3K3 w - - 0 1", &[kind]).unwrap());
         for mv in ["Ab3", "Kd7", "h8=A"] {

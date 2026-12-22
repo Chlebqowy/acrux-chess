@@ -1,6 +1,6 @@
 //! The fairy pieces and set-ups someone made, on disk.
 
-use crate::game::kind::LETTERS;
+use crate::game::kind::{LETTERS, Rule, checkers};
 use crate::game::{Game, Kind};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -50,6 +50,22 @@ impl Library {
         Some(self.pieces.len() - 1)
     }
 
+    /// Adds a man from checkers and what it is crowned to.
+    pub fn add_checkers(&mut self) -> Option<usize> {
+        if self.free_letters().count() < 2 {
+            return None;
+        }
+        let [man, crowned] = checkers();
+        let (man, crowned) = (self.add(man)?, self.add(crowned)?);
+        self.pieces[man].rule = Rule::Checker { crown: Some(self.pieces[crowned].letter) };
+        Some(man)
+    }
+
+    /// The checker that becomes this piece.
+    pub fn crowns(&self, letter: char) -> Option<&Kind> {
+        self.pieces.iter().find(|k| k.rule == Rule::Checker { crown: Some(letter) })
+    }
+
     /// The first set-up a piece stands in.
     pub fn used_in(&self, letter: char) -> Option<&str> {
         let uses = |s: &&Setup| pieces_of(&s.fen).to_ascii_uppercase().contains(letter);
@@ -59,6 +75,11 @@ impl Library {
     /// Gives a piece another letter, in the set-ups too.
     pub fn rename(&mut self, piece: usize, letter: char) {
         let old = std::mem::replace(&mut self.pieces[piece].letter, letter);
+        for kind in &mut self.pieces {
+            if kind.rule == (Rule::Checker { crown: Some(old) }) {
+                kind.rule = Rule::Checker { crown: Some(letter) };
+            }
+        }
         for setup in &mut self.setups {
             setup.fen = with_letter(&setup.fen, old, letter);
         }
@@ -88,7 +109,7 @@ mod tests {
 
     fn piece(name: &str) -> Kind {
         let (moves, captures) = model("Camel");
-        Kind { letter: 'A', name: name.into(), look: 1, pictures: Default::default(), value: Some(4), moves, captures }
+        Kind { letter: 'A', name: name.into(), look: 1, pictures: Default::default(), rule: Default::default(), value: Some(4), moves, captures }
     }
 
     #[test]
@@ -104,6 +125,20 @@ mod tests {
         assert_eq!(l.setups[0].fen, "z3k3/8/8/8/8/8/8/Z3K3 w - - 0 1", "the side to move isn't a piece");
         while l.add(piece("x")).is_some() {}
         assert_eq!(l.pieces.len(), LETTERS.len());
+    }
+
+    #[test]
+    fn checkers_come_in_pairs() {
+        let mut l = Library::default();
+        l.add(piece("Camel"));
+        let man = l.add_checkers().unwrap();
+        let crown = l.pieces[man + 1].letter;
+        assert_eq!(l.crowns(crown).map(|k| k.name.as_str()), Some("Checker"));
+        l.rename(man + 1, 'Z');
+        assert!(l.crowns('Z').is_some() && l.crowns(crown).is_none());
+        // The crowned one comes along although it isn't on the board yet.
+        let fen = format!("4k3/8/8/8/8/8/8/{}3K3 w - - 0 1", l.pieces[man].letter);
+        assert_eq!(l.start(&fen).unwrap().board().kinds().len(), 2);
     }
 
     #[test]

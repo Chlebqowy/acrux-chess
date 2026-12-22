@@ -394,7 +394,7 @@ fn another_effort_keeps_the_chat() {
 #[test]
 fn engines_that_only_know_chess_say_so() {
     let (moves, captures) = crate::game::kind::model("Knook");
-    let kind = crate::game::Kind { letter: 'A', name: "Knook".into(), look: 0, pictures: Default::default(), value: None, moves, captures };
+    let kind = crate::game::Kind { letter: 'A', name: "Knook".into(), look: 0, pictures: Default::default(), rule: Default::default(), value: None, moves, captures };
     let mut t = table(engine(), Seat::Human);
     t.new_game(Game::with_kinds("4k3/8/8/8/8/8/8/A3K3 w - - 0 1", &[kind]).unwrap());
     t.tick();

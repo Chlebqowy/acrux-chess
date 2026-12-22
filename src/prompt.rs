@@ -2,7 +2,7 @@
 //! agent whose session was restarted (after a takeback, say) knows as much as one that was there.
 
 use crate::game::{Game, Special, color_name, en_passant_captures, en_passant_square};
-use crate::game::kind::{Kind, Route};
+use crate::game::kind::{Kind, Route, Rule};
 use cozy_chess::{Color, File, Rank, Square};
 use std::fmt::Write;
 
@@ -201,15 +201,14 @@ pub fn describe(game: &Game) -> String {
     let moves = game.movetext();
     let _ = writeln!(out, "Moves so far: {}", if moves.is_empty() { "none" } else { &moves });
     if let Some(last) = game.moves().last() {
+        let taken: Vec<_> = last.captured.iter().chain(&last.more).map(|c| format!("a {}", name(*c))).collect();
+        let took = if taken.is_empty() { String::new() } else { format!(", taking {}", taken.join(" and ")) };
         let what = match last.special {
             Special::CastleShort => ", castling kingside".to_owned(),
             Special::CastleLong => ", castling queenside".to_owned(),
             Special::EnPassant(taken) => format!(", taking the pawn on {taken} en passant"),
-            Special::Promotion(piece) => {
-                let took = last.captured.map(|c| format!(", taking a {}", name(c))).unwrap_or_default();
-                format!("{took}, promoting to a {}", name(piece))
-            }
-            Special::None => last.captured.map(|c| format!(", taking a {}", name(c))).unwrap_or_default(),
+            Special::Promotion(piece) => format!("{took}, promoting to a {}", name(piece)),
+            Special::None => took,
         };
         let from = if last.new { String::new() } else { format!("{} ", last.from) };
         let _ = writeln!(
@@ -283,6 +282,19 @@ fn fairies(kinds: &[Kind]) -> String {
 
 /// To follow "It".
 pub fn abilities(kind: &Kind) -> String {
+    if kind.rule != Rule::Drawn {
+        let (steps, end) = match kind.rule {
+            Rule::Checker { crown: Some(crown) } => ("diagonally forward", format!(" On the last rank it stops and becomes a {crown}.")),
+            Rule::Checker { crown: None } => ("diagonally forward", String::new()),
+            _ => ("diagonally in any direction", String::new()),
+        };
+        return format!(
+            "is a piece from checkers. It moves one square {steps}, onto an empty square. It captures by jumping {steps} \
+             over an enemy piece next to it, onto the empty square right behind, and goes on jumping as long as it can; \
+             it takes every piece it jumps over, and nothing by landing on it. A king it could jump over is in check. \
+             Capturing is not compulsory.{end} Several jumps are written with every landing square: c3e5g7"
+        );
+    }
     let captures = match &kind.captures {
         None => "It captures the same way".to_owned(),
         Some(captures) => format!("It captures only {}", ways(captures)),
@@ -430,7 +442,7 @@ mod tests {
     #[test]
     fn explains_fairy_pieces() {
         use crate::game::kind::model;
-        let kind = |letter, name: &str, (moves, captures)| Kind { letter, name: name.into(), look: 0, pictures: Default::default(), value: Some(7), moves, captures };
+        let kind = |letter, name: &str, (moves, captures)| Kind { letter, name: name.into(), look: 0, pictures: Default::default(), rule: Default::default(), value: Some(7), moves, captures };
         let bent = Route { steps: vec![(0, 1), (1, 1), (1, 2)], jumps: false };
         let kinds = [kind('A', "Knook", model("Knook")), kind('D', "Dragon", (vec![bent], Some(vec![Route::straight((0, 2))])))];
         let g = Game::with_kinds("4k3/8/8/8/8/3D4/8/A3K3 w - - 0 1", &kinds).unwrap();

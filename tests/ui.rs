@@ -560,3 +560,23 @@ fn a_knook_with_a_picture_of_its_own() {
     assert!(kept.starts_with(dir.path()) && kept.exists());
     shot(&mut h, "picture");
 }
+
+#[test]
+fn checkers_come_in_pairs_and_jump() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(Seat::Human, Seat::Human);
+    h.state_mut().as_mut().unwrap().keep_pieces(dir.path().join("fairy.json"));
+    click(&mut h, &["Pieces", "New piece", "Checker"]);
+    assert_eq!(workshop(&h).library.pieces.len(), 2);
+    shot(&mut h, "checker");
+    click(&mut h, &["Set-ups", "Only kings", "White Checker", "c3", "a3", "Black Checker", "g5", "White Crowned checker", "h4"]);
+    click(&mut h, &["Black Crowned checker", "a6", "Black rook", "d4", "Black knight", "d6", "White begins", "Play this position"]);
+    click(&mut h, &["c3 White checker"]);
+    shot(&mut h, "checker-picked");
+    drag(&mut h, egui::PointerButton::Secondary, "c3 White checker", "c7");
+    shot(&mut h, "checker-arrow");
+    click(&mut h, &["c7"]);
+    let m = &game(&h).moves()[0];
+    assert_eq!((m.uci.as_str(), m.more.len()), ("c3e5c7", 1));
+    shot(&mut h, "checker-taken");
+}

@@ -24,7 +24,7 @@ static PIECES: [&[u8]; 12] = set!(
 );
 
 /// What fairy pieces can look like: a figure on a foot, drawn around (0, 0), about 10 units each way.
-pub(super) const LOOKS: [(&str, &str); 9] = [
+pub(super) const LOOKS: [(&str, &str); 11] = [
     ("Star", "M0-11 3-4 10.500-3.400 4.800 1.500 6.600 9 0 5-6.600 9-4.800 1.500-10.500-3.400-3-4z"),
     ("Moon", "M3.500-10A10 10 0 1 0 9.500 4.500 8 8 0 0 1 3.500-10z"),
     ("Gem", "M-5.500-9H5.500L10.500-2.500 0 10-10.500-2.500z"),
@@ -34,7 +34,12 @@ pub(super) const LOOKS: [(&str, &str); 9] = [
     ("Horns", "M-9-10.500C-6-7-6-3.500-2.500-2.500H2.500C6-3.500 6-7 9-10.500 12.500-3.500 9.500 3.500 4.500 6V9H-4.500V6C-9.500 3.500-12.500-3.500-9-10.500z"),
     ("Flame", "M1-11.500C2-6.500 9-4 9 2.500A9 7.500 0 0 1-9 2.500C-9-1-6.500-3-5.500-6-4-5-3.500-4-3-2.500-.500-5 1-8 1-11.500z"),
     ("Knook", "M-2.3 -8.9L0.2 -6.5C6.3 -6.0 9.8 -0.7 8.8 10.1H-5.2C-4.9 6.3 -2.3 4.4 -0.2 2.6 -2.1 2.8 -3.7 3.7 -5.1 5.1L-6.8 5.8 -9.8 3.0C-8.9 -0.2 -7.0 -3.0 -4.7 -5.1z"),
+    ("Checker", ""),
+    ("Crowned checker", ""),
 ];
+
+/// From here on they are discs, one or two of them.
+const DISCS: usize = 9;
 
 /// The one that stands on a rook's tower.
 pub(super) const KNOOK: usize = 8;
@@ -152,6 +157,25 @@ pub(super) fn read_picture(path: &Path, pixels: u32) -> Result<ColorImage, Strin
 /// A fairy piece in the manner of the board's set: thick outline, shaded collar and foot.
 fn fairy(look: usize, color: Color) -> String {
     let [body, collar, foot] = if color == Color::White { ["#f0f0ec", "#d9d9d4", "#bfc0bd"] } else { ["#5a5f6a", "#3d4149", "#2a2d33"] };
+    if look >= DISCS {
+        let disc = |y: i32| format!(r#"<path d="M13.500 {y}v9.500c0 6 10 11 22.500 11s22.500-5 22.500-11v-9.500z"/><ellipse cx="36" cy="{y}" rx="22.500" ry="11.500"/>"#);
+        let face = |y: i32| {
+            format!(
+                r#"<g fill="{foot}">{}</g><ellipse cx="36" cy="{y}" rx="22.500" ry="11.500" fill="{body}"/><ellipse cx="36" cy="{y}" rx="14" ry="6.500" fill="{collar}"/>"#,
+                disc(y)
+            )
+        };
+        let levels: &[i32] = if look == DISCS { &[37] } else { &[45, 27] };
+        let edges: String = levels.iter().map(|y| disc(*y)).collect();
+        // Each disc's own edge parts it from the one below.
+        let faces: String = levels
+            .iter()
+            .map(|y| format!(r##"<g fill="#1a1a1a" stroke="#1a1a1a" stroke-width="4">{}</g>{}"##, disc(*y), face(*y)))
+            .collect();
+        return format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72"><g fill="#1a1a1a" stroke="#1a1a1a" stroke-width="8" stroke-linejoin="round">{edges}</g>{faces}</svg>"##
+        );
+    }
     let (place, trunk, shade) = if look == KNOOK {
         // The horse looks over the battlements.
         (
@@ -208,6 +232,18 @@ fn icon(figure: usize, color: Color) -> String {
 }
 
 fn small_fairy(look: usize) -> String {
+    if look >= DISCS {
+        let disc = |y: i32, fill: &str| format!(r#"<path d="M2.500 {y}v2.500c0 1.500 2.500 2.800 5.500 2.800s5.500-1.300 5.500-2.800V{y}z" fill="{fill}"/>"#);
+        let one = |y: i32| {
+            let edge = disc(y, "EDGE").replace("/>", r#" stroke="EDGE" stroke-width="1.300"/>"#);
+            format!(
+                r#"{edge}<ellipse cx="8" cy="{y}" rx="5.500" ry="2.800" fill="EDGE" stroke="EDGE" stroke-width="1.300"/>{}<ellipse cx="8" cy="{y}" rx="5.500" ry="2.800" fill="FILL"/>"#,
+                disc(y, "SHADE")
+            )
+        };
+        let discs = if look == DISCS { one(8) } else { one(10) + &one(5) };
+        return format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">{discs}</svg>"#);
+    }
     let path = LOOKS[look].1;
     let (place, trunk) = if look == KNOOK {
         ("translate(8.300 4.300) scale(.400)", "M3.500 8h2v1.200h1.700V8h1.600v1.200h1.700V8h2v2.200L11.300 11v1H4.700v-1l-1.200-.800z")

@@ -1,7 +1,8 @@
 //! Playing without the rules: the piece goes where it was told to, and one that isn't there appears. Engines and the rest of the app
 //! still need a position with one king each, so a move that costs a king ends the game instead.
 
-use super::{Board, Game, Piece};
+use super::position::middle;
+use super::{Board, Game, Piece, Rule};
 use cozy_chess::{Color, File, Rank, Square};
 
 /// How many pieces a side can have when new ones appear. Some engines crash with more.
@@ -27,6 +28,8 @@ pub struct Forced {
     pub piece: Piece,
     /// Only what was taken from the opponent.
     pub captured: Option<Piece>,
+    /// What a checker jumped over besides.
+    pub more: Vec<Piece>,
     pub promotion: Option<Piece>,
     /// The new position, or who lost their king.
     pub result: Result<Board, Color>,
@@ -36,8 +39,12 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
     let board = game.board();
     let us = game.turn();
     let raw = text.trim().trim_end_matches(['.', ',', ';', '!', '?', '+', '#']);
-    let (source, to, wish) = squares(board, us, raw, game.names_rank(raw))
-        .ok_or_else(|| format!("\"{raw}\" doesn't say which piece goes where. Use UCI, for example e2e4"))?;
+    let hops = hops(board, us, raw);
+    let found = match &hops[..] {
+        [from, .., to] => Some((Source::Square(*from), *to, None)),
+        _ => squares(board, us, raw, game.names_rank(raw)),
+    };
+    let (source, to, wish) = found.ok_or_else(|| format!("\"{raw}\" doesn't say which piece goes where. Use UCI, for example e2e4"))?;
     let (from, piece, owner, new) = match source {
         Source::Nowhere(piece) => (to, piece, us, true),
         Source::Square(from) if from == to => return Err(format!("{raw} doesn't move anything")),
@@ -56,6 +63,17 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
     let victim = board.on(to);
     next.set(from, None);
     next.set(to, Some((promotion.unwrap_or(piece), owner)));
+
+    // A checker takes what it jumps over, wherever it jumps, and may be crowned.
+    let hops = if hops.is_empty() { vec![from, to] } else { hops };
+    let mut jumped = Vec::new();
+    if is_checker(board, piece) && !new {
+        next.set(to, Some((board.crowned(piece, owner, to), owner)));
+        for over in hops.windows(2).filter_map(|w| middle(w[0], w[1])).filter(|s| board.color_on(*s) == Some(!owner)) {
+            jumped.extend(next.piece_on(over));
+            next.set(over, None);
+        }
+    }
 
     // A castling step takes the rook along even when the rules forbid it.
     let home = Rank::First.relative_to(owner);
@@ -76,10 +94,10 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
     }
 
     let letter = |p: Piece| if p == Piece::Pawn { String::new() } else { p.letter().to_string() };
-    let takes = victim.is_some_and(|(_, color)| color != owner);
+    let takes = !jumped.is_empty() || victim.is_some_and(|(_, color)| color != owner);
     let become_ = promotion.map(|p| format!("={}", letter(p))).unwrap_or_default();
-    let left = if new { "--".to_owned() } else { from.to_string() };
-    let mut shown = format!("{}i{}{left}{to}{become_}", letter(piece), if takes { "x" } else { "" });
+    let way = if new { format!("--{to}") } else { hops.iter().map(Square::to_string).collect() };
+    let mut shown = format!("{}i{}{way}{become_}", letter(piece), if takes { "x" } else { "" });
     // Whatever else changed on the board gets its own part.
     if let Some((_, rook, beside)) = castled {
         shown += &format!(" Ri{rook}{beside}");
@@ -87,22 +105,26 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
             shown += &format!(" {}i{beside}--", letter(lost));
         }
     }
-    if let Some((lost, _)) = victim.filter(|_| !takes) {
+    if let Some((lost, _)) = victim.filter(|(_, color)| *color == owner) {
         shown += &format!(" {}i{to}--", letter(lost));
     }
 
     let san = castled.map_or_else(
         || {
-            let from = if new { String::new() } else { origin(board, us, (piece, owner), from, to, victim.is_some()) };
-            format!("{}{from}{}{to}{become_}", letter(piece), if victim.is_some() { "x" } else { "" })
+            let from = if new { String::new() } else { origin(board, us, (piece, owner), from, to, takes || victim.is_some()) };
+            let landings: Vec<_> = hops[1..].iter().map(Square::to_string).collect();
+            let landings = landings.join(if jumped.is_empty() { "" } else { "x" });
+            format!("{}{from}{}{landings}{become_}", letter(piece), if takes || victim.is_some() { "x" } else { "" })
         },
         |(san, ..)| san.to_owned(),
     );
     let uci = if new {
         format!("{}@{to}", piece.letter())
     } else {
-        format!("{from}{to}{}", promotion.map(|p| p.to_string()).unwrap_or_default())
+        format!("{}{}", hops.iter().map(Square::to_string).collect::<String>(), promotion.map(|p| p.to_string()).unwrap_or_default())
     };
+    let mut taken: Vec<Piece> = if owner == us { jumped.clone() } else { Vec::new() };
+    taken.extend(victim.filter(|(_, color)| *color != us).map(|(p, _)| p));
     Ok(Forced {
         from,
         to,
@@ -111,10 +133,34 @@ pub fn force(game: &Game, text: &str) -> Result<Forced, String> {
         shown,
         new,
         piece,
-        captured: victim.filter(|(_, color)| *color != us).map(|(p, _)| p),
+        captured: taken.pop(),
+        more: taken,
         promotion,
-        result: settle(next, us, new || piece == Piece::Pawn || victim.is_some())?,
+        result: settle(next, us, new || piece == Piece::Pawn || takes || victim.is_some())?,
     })
+}
+
+fn is_checker(board: &Board, piece: Piece) -> bool {
+    board.kind(piece).is_some_and(|k| k.rule != Rule::Drawn)
+}
+
+/// The squares of a checker's move with several jumps, its own first: `c3e5g7` or `Cxe5xg7`. Empty for
+/// anything else.
+fn hops(board: &Board, us: Color, raw: &str) -> Vec<Square> {
+    let plain = raw.replace(['x', '-'], "");
+    let letter = plain.chars().next().and_then(|c| board.named(c)).filter(|p| is_checker(board, *p));
+    let text = if letter.is_some() { &plain[1..] } else { &plain };
+    if !text.is_ascii() || !text.len().is_multiple_of(2) || text.len() < 4 {
+        return Vec::new();
+    }
+    let squares: Option<Vec<Square>> = (0..text.len()).step_by(2).map(|n| text[n..n + 2].parse().ok()).collect();
+    let Some(mut squares) = squares else { return Vec::new() };
+    if !board.piece_on(squares[0]).is_some_and(|p| is_checker(board, p)) {
+        let Some(piece) = letter else { return Vec::new() };
+        let [only] = board.squares_of(us, piece)[..] else { return Vec::new() };
+        squares.insert(0, only);
+    }
+    if squares.len() > 2 { squares } else { Vec::new() }
 }
 
 /// As much of the starting square as an ordinary move would need, so that it is clear which piece moved.

@@ -3,7 +3,7 @@ use super::*;
 
 fn kind(letter: char, name: &str) -> Kind {
     let (moves, captures) = model(name);
-    Kind { letter, name: format!("My {name}"), look: 0, pictures: Default::default(), value: None, moves, captures }
+    Kind { letter, name: format!("My {name}"), look: 0, pictures: Default::default(), rule: Default::default(), value: None, moves, captures }
 }
 
 fn route(steps: &[(i8, i8)], jumps: bool) -> Route {
@@ -11,7 +11,7 @@ fn route(steps: &[(i8, i8)], jumps: bool) -> Route {
 }
 
 fn drawn(moves: Vec<Route>, captures: Option<Vec<Route>>) -> Kind {
-    Kind { letter: 'D', name: "Dragon".into(), look: 0, pictures: Default::default(), value: None, moves, captures }
+    Kind { letter: 'D', name: "Dragon".into(), look: 0, pictures: Default::default(), rule: Default::default(), value: None, moves, captures }
 }
 
 fn targets(g: &Game, from: Square) -> String {
@@ -342,4 +342,96 @@ fn refusals_explain_fairy_moves() {
     why(&blocked, "d3e4", "can move to e4, but not capture there");
     let blocked = Game::with_kinds("4k3/8/8/8/3n4/3D4/8/4K3 w - - 0 1", &[odd]).unwrap();
     why(&blocked, "d3e4", "a piece in the way on d4");
+}
+
+/// C is a checker, W a crowned one.
+fn checkers_game(fen: &str) -> Game {
+    let [mut man, mut crowned] = kind::checkers();
+    crowned.letter = 'W';
+    man.rule = Rule::Checker { crown: Some('W') };
+    Game::with_kinds(fen, &[man, crowned]).unwrap()
+}
+
+fn list(g: &Game, from: Square) -> String {
+    let mut all: Vec<_> = g.legal().iter().filter(|l| l.mv.from == from).map(|l| l.san.clone()).collect();
+    all.sort();
+    all.join(" ")
+}
+
+#[test]
+fn checkers_jump_as_long_as_they_can() {
+    let g = checkers_game("7k/8/3p1n2/8/3r4/2C5/8/K7 w - - 0 1");
+    // To e5 over the rook, then left or right; b4 is a quiet step, d4 is occupied.
+    assert_eq!(list(&g, Square::C3), "Cb4 Cxe5xc7 Cxe5xg7");
+    let mut a = g.clone();
+    let m = a.play("c3e5g7").unwrap().clone();
+    assert_eq!((m.uci.as_str(), m.from, m.to, m.captured, m.more.as_slice()), ("c3e5g7", Square::C3, Square::G7, Some(Piece::Rook), &[Piece::Knight][..]));
+    assert_eq!(a.fen(), "7k/6C1/3p4/8/8/8/8/K7 b - - 0 1");
+    assert_eq!(a.taken(Color::White), [Piece::Rook, Piece::Knight]);
+    assert!(crate::prompt::describe(&a).contains("taking a rook and a knight"));
+    assert!(a.undo() && a.fen() == g.fen());
+    // Other spellings of it, and half of it.
+    for text in ["c3g7", "Cxe5xg7", "Ce5g7", "Cxg7"] {
+        assert_eq!(g.find(text).unwrap().uci, "c3e5g7", "{text}");
+    }
+    assert!(g.find("c3e5").unwrap_err().contains("goes on jumping"));
+    assert_eq!(g.arrow(&[], Square::C3, Square::C7), Some(vec![(2, 2), (0, 4)]));
+    assert!(g.reaches(Color::White, &[], Square::C3, Square::G7) && !g.reaches(Color::White, &[], Square::C3, Square::B2));
+}
+
+#[test]
+fn checkers_are_crowned_and_then_go_back() {
+    // Landing on the last row ends the move, although a crowned one could go on.
+    let mut g = checkers_game("8/1p1p4/C7/8/8/8/8/K6k w - - 0 1");
+    let m = g.play("Cxc8").unwrap().clone();
+    assert_eq!((m.special, m.more.len()), (Special::Promotion(Piece::Fairy(b'W')), 0));
+    assert_eq!(g.fen(), "2W5/3p4/8/8/8/8/8/K6k b - - 0 1");
+    g.play("Kg1").unwrap();
+    assert_eq!(list(&g, Square::C8), "Wb7 Wxe6");
+    // Black's go down the board.
+    let g = checkers_game("k7/8/8/2c5/3P4/8/8/K7 b - - 0 1");
+    assert_eq!(list(&g, Square::C5), "Cb4 Cxe3");
+    // A pawn becomes the crowned one only.
+    let g = checkers_game("8/P7/8/8/8/2C5/8/K6k w - - 0 1");
+    assert!(g.find("a8=W").is_ok() && g.find("a8=C").is_err());
+}
+
+#[test]
+fn checkers_give_check_by_jumping() {
+    // The square behind the king is free, or it isn't.
+    assert!(checkers_game("8/8/8/4k3/3C4/8/8/K7 b - - 0 1").in_check());
+    assert!(!checkers_game("8/8/5p2/4k3/3C4/8/8/K7 b - - 0 1").in_check());
+    // At the end of a chain too, and the king may not step into one.
+    assert!(checkers_game("8/8/5k2/8/3p4/2C5/8/K7 b - - 0 1").in_check());
+    let g = checkers_game("8/8/8/3k4/8/3C4/8/K7 b - - 0 1");
+    assert!(g.find("d5c4").unwrap_err().contains("attacked"));
+    assert!(g.find("d5d4").is_ok());
+    // A man that is pinned.
+    let g = checkers_game("4r2k/8/8/8/4C3/8/8/4K3 w - - 0 1");
+    assert_eq!(list(&g, Square::E4), "");
+}
+
+#[test]
+fn illegal_checker_moves() {
+    for (fen, text, shown, after) in [
+        // Backward over a piece, two jumps of which the second is over nothing, and far away.
+        ("7k/8/8/8/3C4/2p5/8/K7 w - - 0 1", "d4b2", "Cixd4b2", "7k/8/8/8/8/8/1C6/K7 b - - 0 1"),
+        ("7k/8/8/8/3p4/2C5/8/K7 w - - 0 1", "Cxe5xg7", "Cixc3e5g7", "7k/6C1/8/8/8/8/8/K7 b - - 0 1"),
+        ("7k/8/8/8/3P4/2C5/8/K7 w - - 0 1", "Ce5", "Cic3e5", "7k/8/8/4C3/3P4/8/8/K7 b - - 1 1"),
+        ("7k/8/8/8/3P4/2C5/8/K7 w - - 0 1", "Cb8", "Cic3b8", "1W5k/8/8/8/3P4/8/8/K7 b - - 1 1"),
+        ("7k/8/8/8/3n4/2C5/8/K7 w - - 0 1", "Cxd4", "Cixc3d4", "7k/8/8/8/3C4/8/8/K7 b - - 0 1"),
+        ("7k/8/8/8/3n4/2C5/8/K7 w - - 0 1", "C@h2", "Ci--h2", "7k/8/8/8/3n4/2C5/7C/K7 b - - 0 1"),
+    ] {
+        let mut g = checkers_game(fen);
+        assert!(g.play_unchecked(text).unwrap().is_some(), "{text}");
+        assert_eq!((g.moves()[0].shown.as_str(), g.fen().as_str()), (shown, after), "{text}");
+        let mut again = checkers_game(fen);
+        again.play_unchecked(&g.moves()[0].uci.clone()).unwrap();
+        assert_eq!(again.fen(), g.fen(), "{text}");
+    }
+    let mut g = checkers_game("8/8/8/8/3k4/2C5/8/K7 b - - 0 1");
+    g.play_unchecked("Kd4d8").unwrap();
+    let mut g = checkers_game("8/8/8/3k4/8/2C5/8/K7 b - - 0 1");
+    g.play_unchecked("Kd4").unwrap();
+    assert_eq!(g.outcome(), Some(Outcome::KingLost { winner: Color::White }));
 }
