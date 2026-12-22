@@ -20,6 +20,8 @@ pub struct Speech {
     pub volume: f32,
     /// Entries below this id were read or skipped.
     next: u64,
+    /// The same for what is prepared before it is shown.
+    next_ahead: u64,
 }
 
 impl Default for Speech {
@@ -32,6 +34,7 @@ impl Default for Speech {
             speed: 1.1,
             volume: 1.0,
             next: 0,
+            next_ahead: 0,
         }
     }
 }
@@ -59,10 +62,12 @@ impl ChessApp {
             self.speech.on = false;
             self.speech.speaker = None;
             self.table.hold = false;
+            self.table.speaking = false;
             return;
         };
         let wake = ctx.clone();
         self.speech.on = true;
+        self.table.speaking = true;
         self.speech.speaker =
             Some(Speaker::start(self.table.runtime(), kokoro, Arc::new(move || wake.request_repaint())));
         // Only what is said from now on.
@@ -72,13 +77,20 @@ impl ChessApp {
     pub(super) fn read_aloud(&mut self) {
         let speech = &mut self.speech;
         let Some(speaker) = speech.speaker.as_ref().filter(|_| speech.on) else { return };
+        let (voices, speed, volume) = (speech.voices.clone(), speech.speed, speech.volume);
+        let style = |side: Color| Style { voice: voices[side as usize].clone(), speed, volume };
         let mut new: Vec<_> = self.table.log().iter().filter(|e| e.id >= speech.next).collect();
         new.sort_by_key(|e| e.id);
         for entry in new {
             speech.next = entry.id + 1;
             if entry.kind == EntryKind::Said && *self.table.seat(entry.from) != Seat::Human {
-                let voice = speech.voices[entry.from as usize].clone();
-                speaker.say(&entry.text, Style { voice, speed: speech.speed, volume: speech.volume });
+                speaker.say(&entry.text, style(entry.from));
+            }
+        }
+        for entry in self.table.upcoming() {
+            if entry.id >= speech.next_ahead.max(speech.next) && entry.kind == EntryKind::Said {
+                speech.next_ahead = entry.id + 1;
+                speaker.prepare(&entry.text, style(entry.from));
             }
         }
         // Machines wait for the voice, or it would fall behind the board.

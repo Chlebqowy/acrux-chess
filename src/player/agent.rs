@@ -1,6 +1,7 @@
 //! Coding agents, through Acrux's own backends (`acrux::orbit`): the same clients, protocols and
 //! sign-ins as an Acrux tab.
 
+use acrux::orbit::usage::UsageCommand;
 use super::{Ask, Report, Reporter, Say};
 use acrux::orbit::acp::{AcpClient, AcpEvent, ModelOption};
 use acrux::orbit::backend::{
@@ -66,6 +67,54 @@ pub async fn report_codex_models(reporter: Reporter) {
     }
 }
 
+/// What an agent can be told about how hard to think. Empty if it has no such setting.
+pub fn efforts(kind: BackendKind, model: Option<&str>, models: &[ModelOption]) -> Vec<String> {
+    let list = |levels: &[&str]| levels.iter().map(|l| (*l).to_owned()).collect();
+    let known = model.and_then(|id| models.iter().find(|m| m.id == id));
+    match (kind, known) {
+        (_, Some(m)) if !m.efforts.is_empty() => m.efforts.iter().map(|e| e.to_lowercase()).collect(),
+        (BackendKind::Claude, None) => list(&["low", "medium", "high", "xhigh", "max"]),
+        (BackendKind::Codex, _) => list(&["low", "medium", "high"]),
+        // Antigravity's effort is part of the model's id, so it needs a model.
+        (BackendKind::Agy, Some(m)) if split_effort(&m.id).is_none() => list(&["low", "medium", "high"]),
+        _ => Vec::new(),
+    }
+}
+
+/// `gemini-4-neon-high` is `gemini-4-neon` at high effort.
+fn split_effort(id: &str) -> Option<(&str, &str)> {
+    id.rsplit_once('-').filter(|(_, e)| ["minimal", "low", "medium", "high", "xhigh", "max"].contains(e))
+}
+
+/// Antigravity lists every effort as a model of its own. This makes one of them, with its efforts.
+fn fold_efforts(models: Vec<ModelOption>) -> Vec<ModelOption> {
+    let plain: Vec<_> = models.iter().map(|m| m.id.clone()).collect();
+    let mut out: Vec<ModelOption> = Vec::new();
+    for mut model in models {
+        if let Some((base, effort)) = split_effort(&model.id).filter(|(base, _)| !plain.iter().any(|id| id == base)) {
+            if let Some(first) = out.iter_mut().find(|m| m.id == base) {
+                first.efforts.push(effort.to_owned());
+                continue;
+            }
+            model.efforts = vec![effort.to_owned()];
+            if let Some((name, _)) = model.name.rsplit_once(" (") {
+                model.name = name.to_owned();
+            }
+            model.id = base.to_owned();
+        }
+        out.push(model);
+    }
+    for model in &mut out {
+        model.efforts.sort_by_key(|e| ["minimal", "low", "medium", "high", "xhigh", "max"].iter().position(|l| l == e));
+    }
+    out
+}
+
+fn report_models(kind: BackendKind, models: Vec<ModelOption>, reporter: &Reporter) {
+    let models = if kind == BackendKind::Agy { fold_efforts(models) } else { models };
+    reporter.send(Report::Models(kind, models));
+}
+
 /// A folder of their own to run in, so no project's files or instructions reach the player.
 fn table_dir() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).context("No home folder")?;
@@ -79,13 +128,17 @@ fn table_dir() -> Result<PathBuf> {
 }
 
 /// Claude Code runs some commands without asking, and the user's own settings may allow more. A deny
-/// rule in the folder it runs in beats both.
-fn deny_claude_tools(dir: &std::path::Path) -> Result<()> {
+/// rule in the folder it runs in beats both. The effort goes there too: Acrux's client has no setting
+/// for it, and only this way takes every level.
+fn claude_settings(dir: &std::path::Path, effort: Option<&str>) -> Result<()> {
     let tools = [
         "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Skill",
         "mcp__*",
     ];
-    let settings = serde_json::json!({ "permissions": { "deny": tools } });
+    let mut settings = serde_json::json!({ "permissions": { "deny": tools } });
+    if let Some(effort) = effort {
+        settings["env"] = serde_json::json!({ "CLAUDE_CODE_EFFORT_LEVEL": effort });
+    }
     let folder = dir.join(".claude");
     std::fs::create_dir_all(&folder)?;
     std::fs::write(folder.join("settings.json"), settings.to_string()).context("Can't write the agent's settings")
@@ -111,16 +164,27 @@ impl Drop for Session {
     }
 }
 
-pub async fn run(kind: BackendKind, model: Option<String>, mut asks: UnboundedReceiver<Ask>, reporter: Reporter) {
+pub async fn run(
+    kind: BackendKind,
+    model: Option<String>,
+    effort: Option<String>,
+    mut asks: UnboundedReceiver<Ask>,
+    reporter: Reporter,
+) {
+    let choice = Choice { kind, model, effort };
     let mut session = None;
     while let Some(ask) = asks.recv().await {
         let id = ask.id;
-        let answer = timeout(TURN_LIMIT, turn(kind, model.as_deref(), &mut session, ask, &reporter)).await;
+        let answer = timeout(TURN_LIMIT, turn(&choice, &mut session, ask, &reporter)).await;
         let say = match answer {
             Ok(Ok(text)) => Say::Done(text),
             Ok(Err(error)) => Say::Failed(format!("{error:#}")),
             Err(_) => Say::Failed(format!("{} took more than 15 minutes", kind.label())),
         };
+        reporter.send(Report::Usage(match &say {
+            Say::Failed(why) => UsageCommand::LimitError { backend: kind, text: why.clone() },
+            _ => UsageCommand::TurnSucceeded { backend: kind },
+        }));
         if matches!(say, Say::Failed(_)) {
             session = None;
         }
@@ -128,10 +192,21 @@ pub async fn run(kind: BackendKind, model: Option<String>, mut asks: UnboundedRe
     }
 }
 
-async fn start(kind: BackendKind, model: Option<&str>, reporter: &Reporter) -> Result<Session> {
-    let dir = table_dir()?;
+struct Choice {
+    kind: BackendKind,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+async fn start(choice: &Choice, reporter: &Reporter) -> Result<Session> {
+    let (kind, model, effort) = (choice.kind, choice.model.as_deref(), choice.effort.as_deref());
+    let mut dir = table_dir()?;
     if kind == BackendKind::Claude {
-        deny_claude_tools(&dir)?;
+        // One folder for each effort, so that two players don't get each other's.
+        if let Some(effort) = effort {
+            dir.push(format!("effort-{effort}"));
+        }
+        claude_settings(&dir, effort)?;
     }
     let cwd = dir.to_string_lossy().into_owned();
     let (tx, events) = unbounded_channel();
@@ -161,12 +236,14 @@ async fn start(kind: BackendKind, model: Option<&str>, reporter: &Reporter) -> R
         session.client.initialize().await?;
         session.client.session_new(&cwd).await?;
     }
+    let mut live = Vec::new();
     loop {
         match session.events.recv().await.context("The agent closed its connection")? {
             AcpEvent::SessionReady { session_id, models, .. } => {
                 session.id = session_id;
                 if !models.is_empty() {
-                    reporter.send(Report::Models(kind, models));
+                    live = models.clone();
+                    report_models(kind, models, reporter);
                 }
                 break;
             }
@@ -182,18 +259,26 @@ async fn start(kind: BackendKind, model: Option<&str>, reporter: &Reporter) -> R
     if let Some(model) = model
         && !matches!(kind, BackendKind::Claude | BackendKind::Codex)
     {
-        session.client.session_set_model(&session.id, model).await?;
+        let model = if kind == BackendKind::Agy {
+            backend::resolve_live_model_id(&live, model, effort.unwrap_or_default())
+        } else {
+            model.to_owned()
+        };
+        session.client.session_set_model(&session.id, &model).await?;
+    }
+    if effort.is_some() {
+        session.client.set_codex_effort(effort.map(str::to_owned)).await;
     }
     Ok(session)
 }
 
 async fn turn(
-    kind: BackendKind,
-    model: Option<&str>,
+    choice: &Choice,
     slot: &mut Option<Session>,
     ask: Ask,
     reporter: &Reporter,
 ) -> Result<String> {
+    let kind = choice.kind;
     // An agent that exited between turns gets a new session, and with it the briefing.
     if let Some(session) = slot {
         while let Ok(event) = session.events.try_recv() {
@@ -204,7 +289,7 @@ async fn turn(
         }
     }
     if slot.is_none() {
-        let started = timeout(START_LIMIT, start(kind, model, reporter)).await;
+        let started = timeout(START_LIMIT, start(choice, reporter)).await;
         *slot = Some(started.with_context(|| format!("{} didn't start in time", kind.label()))??);
     }
     let session = slot.as_mut().context("No session")?;
@@ -242,7 +327,8 @@ async fn turn(
                 session.client.respond_permission(request.rpc_id.clone(), no, &request.raw_input)?;
                 reporter.say(ask.id, Say::Tool(format!("refused: {}", request.title)));
             }
-            AcpEvent::ModelsUpdated(models) if !models.is_empty() => reporter.send(Report::Models(kind, models)),
+            AcpEvent::ClaudeRateLimit(info) => reporter.send(Report::Usage(UsageCommand::ClaudeRateLimit(info))),
+            AcpEvent::ModelsUpdated(models) if !models.is_empty() => report_models(kind, models, reporter),
             // The session id can change with the first turn (Codex's thread).
             AcpEvent::SessionReady { session_id, .. } => session.id = session_id,
             AcpEvent::RpcError { context, message } => match context.as_str() {
@@ -262,5 +348,42 @@ async fn turn(
             AcpEvent::Disconnected(why) => bail!("{}", error.unwrap_or(why)),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(id: &str, name: &str) -> ModelOption {
+        ModelOption { id: id.into(), name: name.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn antigravity_efforts_become_one_model() {
+        let live = vec![
+            model("gemini-4-neon-high", "Gemini Neon (High)"),
+            model("gemini-4-neon-low", "Gemini Neon (Low)"),
+            model("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+        ];
+        let folded = fold_efforts(live.clone());
+        assert_eq!(folded.len(), 2);
+        assert_eq!((folded[0].id.as_str(), folded[0].name.as_str()), ("gemini-4-neon", "Gemini Neon"));
+        assert_eq!(folded[1].name, "Orchestrator (Carbon)");
+        assert_eq!(efforts(BackendKind::Agy, Some("gemini-4-neon"), &folded), ["low", "high"]);
+        assert!(efforts(BackendKind::Agy, None, &folded).is_empty());
+        assert_eq!(backend::resolve_live_model_id(&live, "gemini-4-neon", "low"), "gemini-4-neon-low");
+    }
+
+    #[test]
+    fn claude_gets_its_effort_and_no_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join(".claude/settings.json")).unwrap()).unwrap()
+        };
+        claude_settings(dir.path(), Some("max")).unwrap();
+        assert_eq!(read()["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+        claude_settings(dir.path(), None).unwrap();
+        assert!(read()["env"].is_null() && read()["permissions"]["deny"].as_array().unwrap().len() > 5);
     }
 }

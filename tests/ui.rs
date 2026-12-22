@@ -80,7 +80,7 @@ fn castling_en_passant_and_promotion_by_mouse() {
 fn chat_is_there_only_with_an_agent() {
     let h = window(Seat::Human, Seat::Human);
     assert!(h.query_by_label("Send").is_none());
-    let mut h = window(Seat::Human, Seat::Agent { kind: BackendKind::Claude, model: None });
+    let mut h = window(Seat::Human, Seat::agent(BackendKind::Claude));
     assert!(h.query_by_label("Send").is_some());
     shot(&mut h, "agent");
 }
@@ -200,7 +200,7 @@ fn an_engine_and_an_agent_start_with_one_button() {
     let mut h = Harness::builder().with_size([1080.0, 740.0]).build_ui_state(
         move |ui, app: &mut Option<ChessApp>| {
             app.get_or_insert_with(|| {
-                let agent = Seat::Agent { kind: BackendKind::Claude, model: None };
+                let agent = Seat::agent(BackendKind::Claude);
                 let agents = vec![(BackendKind::Claude, true)];
                 ChessApp::with_players(ui.ctx(), Seat::Human, agent, vec![engine.clone()], agents).unwrap()
             })
@@ -282,4 +282,35 @@ fn stepping_with_a_live_review() {
     assert!(h.state().as_ref().unwrap().review.is_some());
     click(&mut h, &["Live review"]);
     assert!(h.state().as_ref().unwrap().review.is_none());
+}
+
+#[test]
+fn agents_have_an_effort_and_a_playstyle() {
+    let mut h = window(Seat::agent(BackendKind::Claude), Seat::agent(BackendKind::Claude));
+    h.get_by_label("Black's playstyle").focus();
+    h.run_steps(2);
+    h.get_by_label("Black's playstyle").type_text("Trade queens early.");
+    h.run_steps(2);
+    let table = |h: &Harness<'_, Option<ChessApp>>, side| h.state().as_ref().unwrap().table.style(side).to_owned();
+    assert_eq!(table(&h, cozy_chess::Color::Black), "", "still typing");
+    click(&mut h, &["Flip"]);
+    assert_eq!(table(&h, cozy_chess::Color::Black), "Trade queens early.");
+    assert_eq!(table(&h, cozy_chess::Color::White), "");
+    let app = h.state_mut().as_mut().unwrap();
+    let seat = Seat::Agent { kind: BackendKind::Claude, model: None, effort: Some("max".into()) };
+    app.table.set_seat(cozy_chess::Color::White, seat);
+    use acrux::orbit::usage::{UsageLevel, UsageNotice};
+    app.notices = vec![(
+        UsageNotice {
+            level: UsageLevel::Warn,
+            key: "k".into(),
+            title: "Claude Code 5-hour usage at 93%".into(),
+            body: "The window resets at 15:40 (in 1 h 12 min).".into(),
+        },
+        0.93,
+    )];
+    h.run_steps(3);
+    shot(&mut h, "settings");
+    click(&mut h, &["Dismiss"]);
+    assert!(h.query_by_label("Claude Code 5-hour usage at 93%").is_none());
 }

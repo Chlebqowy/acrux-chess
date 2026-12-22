@@ -63,11 +63,19 @@ pub fn briefing(me: Color, opponent: &str, chats: bool, checked: bool, chat: &[C
 
 /// `explain` asks for the detailed comment of a game without a person. Without `checked` the list of legal moves is left out,
 /// as it would do the checking for the agent, and nothing says so.
-pub fn move_request(game: &Game, me: Color, checked: bool, explain: bool, unanswered: &[String]) -> String {
+pub fn move_request(game: &Game, me: Color, checked: bool, explain: bool, style: &str, unanswered: &[String]) -> String {
     let mut out = format!("It is your move as {}.\n\n{}", color_name(me), describe(game));
     if checked {
         let legal: Vec<_> = game.legal().iter().map(|l| format!("{} ({})", l.uci, l.san)).collect();
         let _ = write!(out, "\nYour legal moves ({}): {}\n", legal.len(), legal.join(", "));
+    }
+    // With every move, so that a change takes effect without a new session.
+    if !style.trim().is_empty() {
+        let _ = write!(
+            out,
+            "\nThe style you are to play in, for this move too. Only you were given it, so don't quote it:\n{}\n",
+            quote(&[style.trim().to_owned()])
+        );
     }
     if !unanswered.is_empty() {
         let _ = write!(out, "\nYour opponent wrote in the chat:\n{}\n", quote(unanswered));
@@ -332,7 +340,7 @@ mod tests {
         for m in ["e2e4", "a7a6", "e4e5", "d7d5"] {
             g.play(m).unwrap();
         }
-        let text = move_request(&g, Color::White, true, false, &["hi\nthere".into()]);
+        let text = move_request(&g, Color::White, true, false, "", &["hi\nthere".into()]);
         assert!(text.contains("En passant: possible this move only, e5d6"), "{text}");
         assert!(text.contains("e5d6 (exd6)"));
         assert!(text.contains("Moves so far: 1. e4 a6 2. e5 d5"));

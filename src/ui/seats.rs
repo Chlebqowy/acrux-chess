@@ -6,10 +6,12 @@ use super::art::{paint_piece, paint_player};
 use super::{ChessApp, engine_seat};
 use crate::game::{Game, color_name, piece_name};
 use crate::player::Seat;
+use crate::player::agent::efforts;
+use acrux::orbit::backend::BackendKind;
 use crate::table::Voice;
 use cozy_chess::Color;
 use egui::{
-    Align, Align2, Color32, ComboBox, DragValue, Layout, Rect, RichText, Role, Sense, Spinner, Stroke, TextStyle, Ui,
+    Align, Align2, Color32, ComboBox, DragValue, Layout, Rect, RichText, Role, Sense, Spinner, Stroke, TextEdit, TextStyle, Ui,
     UiBuilder, Vec2, WidgetInfo, vec2,
 };
 
@@ -43,7 +45,7 @@ impl ChessApp {
                     });
                     ui.horizontal(|ui| {
                         self.player_menu(ui, side, &mut seat).labelled_by(label.id);
-                        if let Seat::Agent { kind, model } = &mut seat {
+                        if let Seat::Agent { kind, model, .. } = &mut seat {
                             let models = self.table.models(*kind);
                             let shown = model.as_ref().map_or("Default model", |id| {
                                 models.iter().find(|m| m.id == *id).map_or(id.as_str(), |m| m.name.as_str())
@@ -62,6 +64,7 @@ impl ChessApp {
                     });
                 });
             });
+            self.agent_settings(ui, side, &mut seat);
             if let Seat::Engine { millis, elo, .. } = &mut seat {
                 ui.horizontal(|ui| {
                     let mut seconds = *millis as f64 / 1000.0;
@@ -83,6 +86,43 @@ impl ChessApp {
         if seat != old {
             self.seat_player(side, seat);
         }
+    }
+
+    /// How hard an agent thinks and how it is to play.
+    fn agent_settings(&mut self, ui: &mut Ui, side: Color, seat: &mut Seat) {
+        let Seat::Agent { kind, model, effort } = seat else { return };
+        let levels = efforts(*kind, model.as_deref(), self.table.models(*kind));
+        if effort.as_ref().is_some_and(|e| !levels.contains(e)) {
+            *effort = None;
+        }
+        ui.horizontal(|ui| {
+            let name = |level: &str| match level {
+                "xhigh" => "Extra high".to_owned(),
+                _ => level[..1].to_uppercase() + &level[1..],
+            };
+            let shown = effort.as_deref().map_or("Effort".to_owned(), |e| format!("Effort: {}", name(e)));
+            ui.add_enabled_ui(!levels.is_empty(), |ui| {
+                let menu = ComboBox::from_id_salt(("effort", side as usize)).selected_text(shown).width(130.0);
+                let menu = menu.show_ui(ui, |ui| {
+                    ui.selectable_value(effort, None, "Default");
+                    for level in &levels {
+                        ui.selectable_value(effort, Some(level.clone()), name(level));
+                    }
+                });
+                let why = if *kind == BackendKind::Agy && model.is_none() { "Choose a model first" } else { "This model has no effort setting" };
+                menu.response.on_hover_text("How hard it thinks. More takes longer and uses more of your plan").on_disabled_hover_text(why);
+            });
+            let draft = &mut self.styles[side as usize];
+            let field = TextEdit::multiline(draft).desired_rows(1).desired_width(f32::INFINITY);
+            let field = ui.add(field.hint_text("Playstyle, e.g. bold gambits"));
+            let about = format!("{}'s playstyle", color_name(side));
+            field.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, &about));
+            // Not at every letter: a prepared move is made again for a new style.
+            if !field.has_focus() && self.table.style(side) != *draft {
+                self.table.set_style(side, draft.clone());
+            }
+            field.on_hover_text("Tells this player how to play. Its opponent doesn't see it");
+        });
     }
 
     /// Which model speaks for the engine.
@@ -140,7 +180,7 @@ impl ChessApp {
                 let on = matches!(&*seat, Seat::Agent { kind: k, .. } if k == kind);
                 let row = ui.add_enabled(*installed, egui::Button::selectable(on, kind.label()));
                 if row.on_disabled_hover_text("Not installed").clicked() && !on {
-                    *seat = Seat::Agent { kind: *kind, model: None };
+                    *seat = Seat::agent(*kind);
                 }
             }
             ui.separator();

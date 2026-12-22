@@ -3,6 +3,7 @@
 
 use acrux::orbit::acp::ModelOption;
 use acrux::orbit::backend::BackendKind;
+use acrux::orbit::usage::UsageCommand;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use tokio::runtime::Runtime;
@@ -13,17 +14,21 @@ pub mod engine;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seat {
     Human,
-    /// `model`: `None` leaves the choice to the agent's own settings.
-    Agent { kind: BackendKind, model: Option<String> },
+    /// `None` leaves the choice of model or effort to the agent's own settings.
+    Agent { kind: BackendKind, model: Option<String>, effort: Option<String> },
     Engine { name: String, path: PathBuf, millis: u64, elo: Option<u32> },
 }
 
 impl Seat {
+    pub fn agent(kind: BackendKind) -> Self {
+        Self::Agent { kind, model: None, effort: None }
+    }
+
     pub fn name(&self) -> String {
         match self {
             Self::Human => "You".into(),
-            Self::Agent { kind, model: Some(model) } => format!("{} ({model})", kind.label()),
-            Self::Agent { kind, model: None } => kind.label().into(),
+            Self::Agent { kind, model: Some(model), .. } => format!("{} ({model})", kind.label()),
+            Self::Agent { kind, model: None, .. } => kind.label().into(),
             Self::Engine { name, elo: Some(elo), .. } => format!("{name} ({elo} Elo)"),
             Self::Engine { name, .. } => name.clone(),
         }
@@ -67,6 +72,7 @@ pub enum Say {
 pub enum Report {
     Say { id: u64, say: Say },
     Models(BackendKind, Vec<ModelOption>),
+    Usage(UsageCommand),
 }
 
 /// Sends reports to the table and wakes the window.
@@ -98,10 +104,17 @@ impl Worker {
         let (asks, rx) = tokio::sync::mpsc::unbounded_channel();
         let task = match seat.clone() {
             Seat::Human => return None,
-            Seat::Agent { kind, model } => rt.spawn(agent::run(kind, model, rx, reporter)),
+            Seat::Agent { kind, model, effort } => rt.spawn(agent::run(kind, model, effort, rx, reporter)),
             Seat::Engine { path, millis, elo, .. } => rt.spawn(engine::run(path, millis, elo, rx, reporter)),
         };
         Some(Self { asks, task })
+    }
+
+    /// Takes questions and never answers.
+    #[cfg(test)]
+    pub fn mute(rt: &Runtime) -> Self {
+        let (asks, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        Self { asks, task: rt.spawn(async move { while rx.recv().await.is_some() {} }) }
     }
 
     pub fn ask(&self, ask: Ask) -> bool {

@@ -19,7 +19,7 @@ const QUIET: Color32 = Color32::from_rgb(0x9d, 0xa1, 0xaa);
 pub const PANEL: Color32 = Color32::from_rgb(0x1f, 0x22, 0x29);
 /// Inside text fields.
 const DEEP: Color32 = Color32::from_rgb(0x18, 0x1a, 0x20);
-const LINE: Color32 = Color32::from_rgb(0x3b, 0x40, 0x4c);
+pub const LINE: Color32 = Color32::from_rgb(0x3b, 0x40, 0x4c);
 const BUTTON: Color32 = Color32::from_rgb(0x38, 0x3d, 0x49);
 const HOVER: Color32 = Color32::from_rgb(0x47, 0x4d, 0x5b);
 const PRESSED: Color32 = Color32::from_rgb(0x59, 0x60, 0x70);

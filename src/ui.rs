@@ -1,5 +1,6 @@
 //! The window: board on the left, players, moves and chat on the right.
 
+use acrux::orbit::usage::UsageNotice;
 use crate::game::Game;
 use crate::player::{Seat, agent, engine};
 use crate::review::Review;
@@ -18,6 +19,7 @@ mod review;
 mod seats;
 mod speech;
 mod tiles;
+mod usage;
 
 use board::BoardView;
 
@@ -46,6 +48,13 @@ pub struct ChessApp {
     /// Show the players' ideas as arrows.
     arrows: bool,
     pub speech: speech::Speech,
+    /// Off in tests, which mustn't ask anyone's account.
+    track_usage: bool,
+    /// Usage warnings and how full the plan is.
+    pub notices: Vec<(UsageNotice, f32)>,
+    dismissed: Vec<String>,
+    /// The playing styles as they are typed.
+    styles: [String; 2],
     /// An engine picked in the file dialog, for this side.
     picked: (mpsc::Sender<Picked>, mpsc::Receiver<Picked>),
 }
@@ -59,10 +68,11 @@ impl ChessApp {
         let opponent = agents
             .iter()
             .find(|(_, installed)| *installed)
-            .map(|(kind, _)| Seat::Agent { kind: *kind, model: None })
+            .map(|(kind, _)| Seat::agent(*kind))
             .or_else(|| engines.first().map(engine_seat))
             .unwrap_or(Seat::Human);
-        let app = Self::with_players(ctx, Seat::Human, opponent, engines, agents)?;
+        let mut app = Self::with_players(ctx, Seat::Human, opponent, engines, agents)?;
+        app.track_usage = true;
         app.table.load_models();
         Ok(app)
     }
@@ -92,6 +102,10 @@ impl ChessApp {
             loose: false,
             arrows: true,
             speech: speech::Speech::default(),
+            track_usage: false,
+            notices: Vec::new(),
+            dismissed: Vec::new(),
+            styles: Default::default(),
             picked: mpsc::channel(),
         })
     }
@@ -286,6 +300,9 @@ impl ChessApp {
                 self.engines.push(found);
             }
         }
+        if self.track_usage {
+            self.watch_usage();
+        }
         self.read_aloud();
         self.table.tick();
         self.follow_review(ui.ctx());
@@ -299,6 +316,7 @@ impl ChessApp {
             let near = if self.board.flipped { Color::Black } else { Color::White };
             self.seat_card(ui, !near);
             self.seat_card(ui, near);
+            self.usage_warning(ui);
             self.controls(ui);
             self.options(ui);
             self.start_button(ui);

@@ -15,3 +15,4 @@ pub mod review;
 pub mod speech;
 pub mod table;
 pub mod ui;
+pub mod usage;

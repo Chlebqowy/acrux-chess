@@ -33,6 +33,16 @@ says, agents aren't told that nobody checks (they just get no list of legal move
 on each move, and a model in a session of its own speaks for the engine from its evaluation and the start of its
 line. Neither player ever sees the other's comments.
 
+The next move is worked out while you look at the current one, comment, arrows and speech included, and stays hidden
+until you ask for it. That is one move ahead at most, and a take-back or a change of player drops it. It uses some of
+an agent's plan for a move you may never ask for; at the usage limit it stops.
+
+**Effort and playstyle** are set for each agent in its card. Effort depends on the agent and model. The playstyle goes
+along with every request for a move, so a change counts from the next one; the opponent isn't told.
+
+**Usage.** A warning appears when an agent in the game has used 90 % of its 5-hour or weekly limit, or has reached it.
+The readings come from Acrux's tracker and are shared with Acrux.
+
 **Review.** The verdicts follow chess.com's classes and published limits, with positions judged by your own engine. A
 move is brilliant only if it gives up a piece for real (the captures are played through on the board), nothing else
 won as easily, and a second look eight times as long agrees. Small differences from chess.com remain: its exact

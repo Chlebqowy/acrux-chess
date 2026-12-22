@@ -24,8 +24,10 @@ fn seat(text: &str, script: &mut Vec<String>) -> Seat {
         let found = engine::discover().into_iter().next().expect("no engine found");
         return Seat::Engine { name: found.name, path: found.path, millis: 100, elo: None };
     }
+    // `claude:claude-haiku-5-5@low` sets the effort too.
+    let (text, effort) = text.split_once('@').map_or((text, None), |(t, e)| (t, Some(e.to_owned())));
     let (kind, model) = text.split_once(':').map_or((text, None), |(k, m)| (k, Some(m.to_owned())));
-    Seat::Agent { kind: BackendKind::parse(kind).expect("unknown player"), model }
+    Seat::Agent { kind: BackendKind::parse(kind).expect("unknown player"), model, effort }
 }
 
 fn main() {
@@ -34,13 +36,14 @@ fn main() {
         let at = args.iter().position(|a| a == name);
         at.map(|at| args.remove(at)).is_some()
     };
-    let (loose, voice) = (flag("--loose"), flag("--voice"));
+    let (loose, voice, steps) = (flag("--loose"), flag("--voice"), flag("--steps"));
     let mut option = |name: &str| {
         let at = args.iter().position(|a| a == name)?;
         args.remove(at);
         Some(args.remove(at))
     };
     let (fen, say) = (option("--fen"), option("--say"));
+    let styles = [option("--white-style"), option("--black-style")];
     let mut script = Vec::new();
     let (white, black) = (seat(&args[0], &mut script), seat(&args[1], &mut script));
     let plies: usize = args.get(2).map_or(6, |n| n.parse().unwrap());
@@ -55,6 +58,12 @@ fn main() {
     }
     if let Some(say) = say {
         table.send_chat(&say);
+    }
+    for (side, style) in cozy_chess::Color::ALL.into_iter().zip(styles) {
+        table.set_style(side, style.unwrap_or_default());
+    }
+    if steps {
+        return step_by_step(table, plies);
     }
     let started = Instant::now();
     // Comments on engine moves are filed under their move, so the log doesn't only grow at its end.
@@ -89,4 +98,43 @@ fn main() {
         std::process::exit(1);
     }
     println!("{}", table.pgn());
+}
+
+/// Asks for each move ten seconds after the last one, like a viewer, and times how long it takes.
+fn step_by_step(mut table: Table, plies: usize) {
+    table.stepping = true;
+    table.watch_usage();
+    let nap = || std::thread::sleep(Duration::from_millis(5));
+    while table.game.moves().len() < plies && table.game.outcome().is_none() {
+        let before = table.game.moves().len();
+        let pressed = Instant::now();
+        table.advance();
+        while table.game.moves().len() == before && table.trouble().is_none() {
+            table.tick();
+            nap();
+        }
+        let took = pressed.elapsed();
+        while !table.waiting() && table.trouble().is_none() {
+            table.tick();
+            nap();
+        }
+        println!("{:?} after {took:.1?}, all of it after {:.1?}", table.game.movetext(), pressed.elapsed());
+        let shown = Instant::now();
+        while shown.elapsed() < Duration::from_secs(10) {
+            table.tick();
+            assert_eq!((table.game.moves().len(), table.busy()), (before + 1, None), "the next move leaked");
+            nap();
+        }
+        if let Some(why) = table.trouble() {
+            eprintln!("stopped: {why}");
+            std::process::exit(1);
+        }
+    }
+    for entry in table.log() {
+        println!("{:?} {:?}: {}", entry.from, entry.kind, entry.text);
+    }
+    for kind in table.agents() {
+        let view = table.usage().unwrap().view(kind);
+        println!("{}: {:?} {:?}", kind.label(), view.pill, view.notice);
+    }
 }

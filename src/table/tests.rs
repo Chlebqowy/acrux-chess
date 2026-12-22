@@ -1,7 +1,7 @@
 use super::*;
 
 fn agent() -> Seat {
-    Seat::Agent { kind: BackendKind::Claude, model: None }
+    Seat::agent(BackendKind::Claude)
 }
 
 fn table(white: Seat, black: Seat) -> Table {
@@ -128,7 +128,7 @@ fn agents_never_see_each_others_plans() {
     for (side, own, other) in [(Color::White, "SECRET-W", "SECRET-B"), (Color::Black, "SECRET-B", "SECRET-W")] {
         let chat = t.chat_for(side);
         let sent = prompt::briefing(side, &t.seat(!side).described(), false, true, &chat)
-            + &prompt::move_request(&t.game, side, true, true, &t.unanswered())
+            + &prompt::move_request(&t.game, side, true, true, "", &t.unanswered())
             + &prompt::rejection(&t.game, true, "why");
         assert!(sent.contains(own) && !sent.contains(other), "{sent}");
     }
@@ -259,7 +259,7 @@ fn agents_arent_told_that_moves_go_unchecked() {
     assert!(t.game.movetext().contains("illegal"));
     let side = Color::Black;
     let sent = prompt::briefing(side, "x", false, t.checked(), &[])
-        + &prompt::move_request(&t.game, side, t.checked(), true, &[])
+        + &prompt::move_request(&t.game, side, t.checked(), true, "", &[])
         + &prompt::rejection(&t.game, t.checked(), "There is no piece on e5")
         + &prompt::voice_request(&t.game, None, "");
     for hint in ["legal", "rules", "checked", "obody", "as you wrote it"] {
@@ -267,4 +267,124 @@ fn agents_arent_told_that_moves_go_unchecked() {
     }
     // The usual game does say so.
     assert!(prompt::briefing(side, "x", false, true, &[]).contains("Every move is checked"));
+}
+
+/// Two agents that never answer by themselves, one move into the game.
+fn ahead() -> Table {
+    let mut t = table(agent(), agent());
+    t.workers = [Some(Worker::mute(&t.rt)), Some(Worker::mute(&t.rt))];
+    t.advance();
+    t.tick();
+    say(&mut t, "First.\nMOVE: e2e4");
+    t
+}
+
+fn say(t: &mut Table, text: &str) {
+    let id = t.pending.as_ref().unwrap().id;
+    t.reporter.say(id, Say::Done(text.into()));
+    t.tick();
+}
+
+#[test]
+fn the_next_move_is_ready_but_hidden() {
+    let mut t = ahead();
+    // Black is thinking already, and nothing shows it.
+    assert_eq!(t.pending.as_ref().unwrap().side, Color::Black);
+    assert_eq!((t.busy(), t.waiting(), t.game.moves().len()), (None, true, 1));
+    say(&mut t, "Second.\nREPLY: g1f3\nMOVE: e7e4");
+    say(&mut t, "Again.\nMOVE: e7e5");
+    assert_eq!((t.game.moves().len(), t.log().len()), (1, 1), "neither the move nor the refusal");
+    assert!(t.upcoming().iter().any(|e| e.text == "Second."));
+    // It stays at one move.
+    t.tick();
+    assert!(t.pending.is_none());
+    t.advance();
+    assert_eq!(t.game.movetext(), "1. e4 e5");
+    assert!(t.log().iter().any(|e| e.text == "Second."));
+    t.tick();
+    assert_eq!((t.pending.as_ref().unwrap().side, t.busy()), (Color::White, None));
+}
+
+#[test]
+fn a_move_asked_for_early_is_seen_while_it_is_made() {
+    let mut t = ahead();
+    t.advance();
+    assert_eq!((t.busy(), t.waiting()), (Some(Color::Black), false));
+    say(&mut t, "MOVE: e7e5");
+    assert_eq!(t.game.movetext(), "1. e4 e5");
+}
+
+#[test]
+fn a_takeback_or_another_player_drops_the_hidden_move() {
+    let mut t = ahead();
+    say(&mut t, "MOVE: e7e5");
+    t.undo();
+    assert_eq!((t.game.moves().len(), t.upcoming().len()), (0, 0));
+    assert!(t.workers[1].is_none(), "it remembers a move that never happened");
+    let mut t = ahead();
+    t.set_seat(Color::White, engine());
+    t.tick();
+    assert!(t.pending.is_none() && t.ahead.is_none() && t.waiting());
+    // At the usage limit nothing is prepared.
+    let mut t = ahead();
+    say(&mut t, "MOVE: e7e5");
+    t.may_look_ahead = false;
+    t.advance();
+    t.tick();
+    assert!(t.pending.is_none() && t.waiting());
+    t.advance();
+    t.tick();
+    assert_eq!(t.busy(), Some(Color::White));
+}
+
+#[test]
+fn hidden_trouble_shows_with_the_next_move() {
+    let mut t = ahead();
+    let id = t.pending.as_ref().unwrap().id;
+    t.reporter.say(id, Say::Failed("no".into()));
+    t.tick();
+    assert_eq!((t.trouble(), t.waiting()), (None, true));
+    t.advance();
+    assert!(t.trouble().is_some());
+}
+
+#[test]
+fn read_aloud_games_wait_for_the_voice() {
+    let mut t = ahead();
+    t.stepping = false;
+    t.speaking = true;
+    t.hold = true;
+    say(&mut t, "Second.\nMOVE: e7e5");
+    assert_eq!(t.game.moves().len(), 1);
+    t.hold = false;
+    t.tick();
+    // Shown at once, and White's answer is on its way unseen.
+    assert_eq!((t.game.moves().len(), t.busy()), (2, None));
+    assert_eq!(t.pending.as_ref().unwrap().side, Color::White);
+}
+
+#[test]
+fn each_player_has_its_own_style() {
+    let mut t = ahead();
+    t.set_style(Color::White, "Only gambits.".into());
+    assert!(t.ahead.is_some(), "Black's prepared move doesn't depend on it");
+    t.set_style(Color::Black, "Solid.".into());
+    assert!(t.ahead.is_none(), "it was made in the old style");
+    t.workers[1] = Some(Worker::mute(&t.rt));
+    t.tick();
+    assert_eq!(t.pending.as_ref().unwrap().side, Color::Black, "and is made again");
+    let ask = |t: &Table, side: Color| prompt::move_request(&t.game, side, true, true, t.style(side), &[]);
+    assert!(ask(&t, Color::White).contains("Only gambits.") && !ask(&t, Color::White).contains("Solid."));
+    assert!(ask(&t, Color::Black).contains("Solid.") && !ask(&t, Color::Black).contains("gambits"));
+}
+
+#[test]
+fn another_effort_keeps_the_chat() {
+    let mut t = ahead();
+    let effort = Seat::Agent { kind: BackendKind::Claude, model: None, effort: Some("low".into()) };
+    t.set_seat(Color::White, effort);
+    assert_eq!((t.log().len(), t.game.moves().len()), (1, 1));
+    // The voice of an engine doesn't take part in the game and needs no such effort.
+    t.set_seat(Color::Black, engine());
+    assert_eq!(t.speaker(Color::Black), Some(agent()));
 }

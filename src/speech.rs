@@ -3,6 +3,8 @@
 //! sentence is made while the last one plays.
 
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -44,6 +46,8 @@ struct Job {
     text: String,
     style: Style,
     round: u64,
+    /// Only make the sound, for later.
+    prepare: bool,
 }
 
 #[derive(Default)]
@@ -90,7 +94,15 @@ impl Speaker {
             return;
         }
         self.shared.open.fetch_add(1, Ordering::AcqRel);
-        let _ = self.jobs.send(Job { text, style, round: self.shared.round.load(Ordering::Acquire) });
+        let _ = self.jobs.send(Job { text, style, round: self.shared.round.load(Ordering::Acquire), prepare: false });
+    }
+
+    /// Makes the sound of something that will probably be said soon, in the same style.
+    pub fn prepare(&self, text: &str, style: Style) {
+        let text = speakable(text);
+        if !text.is_empty() && self.trouble().is_none() {
+            let _ = self.jobs.send(Job { text, style, round: 0, prepare: true });
+        }
     }
 
     /// Falls silent and forgets what was still to be said.
@@ -140,14 +152,36 @@ async fn run(
     *lock(&shared.voices) = std::mem::take(&mut helper.voices);
     wake();
 
-    let (clips, mut ready) = mpsc::channel::<Clip>(2);
+    let (clips, mut ready) = mpsc::channel::<Clip>(64);
     let make = async {
+        // Sounds made in advance. They are deleted after playing, or here if they never were.
+        let mut kept: HashMap<(String, String), PathBuf> = HashMap::new();
         while let Some(job) = queue.recv().await {
+            let key = |sentence: &str| (sentence.to_owned(), format!("{:?}", job.style));
+            if job.prepare {
+                if kept.len() > 30 {
+                    kept.drain().for_each(|(_, file)| drop(std::fs::remove_file(file)));
+                }
+                for sentence in sentences(&job.text) {
+                    // Whatever is to be said now goes first.
+                    if !queue.is_empty() {
+                        break;
+                    }
+                    if let Entry::Vacant(slot) = kept.entry(key(&sentence)) {
+                        slot.insert(helper.speak(&sentence, &job.style).await?);
+                    }
+                }
+                continue;
+            }
             let sentences = sentences(&job.text);
             let count = sentences.len();
             for (n, sentence) in sentences.into_iter().enumerate() {
                 let current = shared.round.load(Ordering::Acquire) == job.round;
-                let file = if current { Some(helper.speak(&sentence, &job.style).await?) } else { None };
+                let file = match kept.remove(&key(&sentence)) {
+                    Some(file) => Some(file),
+                    None if current => Some(helper.speak(&sentence, &job.style).await?),
+                    None => None,
+                };
                 if clips.send(Clip { file, round: job.round, last: n + 1 == count }).await.is_err() {
                     return Ok(());
                 }
@@ -421,7 +455,20 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(2));
         speaker.stop();
         wait(8, &|| speaker.open() == 0);
-        speaker.say("Still here.", style);
+        speaker.say("Still here.", style.clone());
         wait(20, &|| speaker.open() == 0);
+        // Prepared sound starts sooner than sound that has yet to be made, by the time that takes.
+        let took = |text: &str| {
+            let start = std::time::Instant::now();
+            speaker.say(text, style.clone());
+            wait(20, &|| speaker.open() == 0);
+            start.elapsed()
+        };
+        let text = "The bishop goes to b5 and looks at the knight on c6.";
+        speaker.prepare(text, style.clone());
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let (prepared, fresh) = (took(text), took(text));
+        println!("prepared {prepared:.1?}, fresh {fresh:.1?}");
+        assert!(prepared < fresh);
     }
 }
