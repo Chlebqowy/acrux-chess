@@ -853,7 +853,7 @@ fn move_effects_run_after_the_slide() {
     for (verdict, seconds) in [
         (Verdict::Great, 0.85), (Verdict::Brilliant, 1.9), (Verdict::Best, 0.3), (Verdict::Inaccuracy, 0.3),
         (Verdict::Good, 0.18), (Verdict::Excellent, 0.18),
-        (Verdict::Mistake, 0.65), (Verdict::Blunder, 1.05), (Verdict::Illegal, 0.6),
+        (Verdict::Mistake, 0.65), (Verdict::Blunder, 1.05), (Verdict::Illegal, 0.78),
     ] {
         let mut game = Game::from_fen("r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6").unwrap();
         let mut fonts = false;

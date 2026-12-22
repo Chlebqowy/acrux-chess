@@ -18,7 +18,7 @@ pub(super) fn length(verdict: Verdict) -> f32 {
         Verdict::Best | Verdict::Inaccuracy => 0.3,
         Verdict::Mistake => 0.65,
         Verdict::Blunder => 1.05,
-        Verdict::Illegal => 0.6,
+        Verdict::Illegal => 0.78,
         _ => 0.18,
     }
 }
@@ -170,25 +170,57 @@ pub(super) fn below(painter: &Painter, board: Rect, square: Rect, round: f32, ve
     }
 }
 
-/// Draw the prohibition sign in two strokes, then let it lift off the square.
+/// The two halves snap together, spark at the ends of the slash, then spin apart.
 pub(super) fn illegal(painter: &Painter, square: Rect, t: f32) {
-    let cell = square.width();
-    let fade = part(t, 0.34, length(Verdict::Illegal) - 0.34);
-    let sweep = easing::cubic_out(part(t, 0.0, 0.21));
-    let slash = easing::cubic_out(part(t, 0.12, 0.14));
-    let radius = cell * (0.36 + 0.035 * bump(part(t, 0.18, 0.15)) + 0.08 * fade);
-    let center = square.center();
-    let start = -0.75 * PI;
-    let edge = |angle| center + Vec2::angled(angle) * radius;
+    let (center, cell) = (square.center(), square.width());
     let tint = color(Verdict::Illegal);
-    painter.circle_filled(center, radius * sweep, tint.gamma_multiply(0.35 * (1.0 - fade)));
-    for (width, ink) in [(0.105, tint), (0.044, WHITE)] {
-        let stroke = Stroke::new(cell * width, ink.gamma_multiply(1.0 - fade));
-        let arc = (0..=40).map(|i| edge(start + TAU * sweep * i as f32 / 40.0)).collect();
-        painter.add(Shape::line(arc, stroke));
-        if slash > 0.0 {
-            let from = edge(start);
-            painter.line_segment([from, from.lerp(edge(start + PI), slash)], stroke);
+    let lock = part(t, 0.0, 0.18);
+    let strike = easing::cubic_out(part(t, 0.13, 0.09));
+    let recoil = bump(part(t, 0.18, 0.14));
+    let release = part(t, 0.44, length(Verdict::Illegal) - 0.44);
+    let light = part(t, 0.0, 0.08) * (1.0 - release * release);
+    if light <= 0.0 {
+        return;
+    }
+    let radius = cell * (0.36 + 0.04 * recoil);
+    let axis = Vec2::angled(PI * 0.25);
+    let offset = -axis.rot90() * cell * 0.32 * (1.0 - lock * lock);
+    let turn = (1.0 - lock) * 0.75 + release * release * 1.4;
+    glow(painter, center, cell * (0.64 + 0.3 * recoil), tint.gamma_multiply(light * (0.55 + 0.4 * recoil)));
+
+    // Each half breaks into three curved pieces as the lock releases.
+    for sign in [-1.0, 1.0] {
+        for i in 0..3 {
+            let angle = PI * (i as f32 + 0.5) / 3.0 + PI * 0.25 + turn;
+            let drift = Vec2::angled(angle) * cell * release * release * (0.25 + 0.16 * i as f32);
+            let origin = center + (offset + drift) * sign;
+            let span = PI / 3.0 * (1.0 - release);
+            let arc: Vec<_> = (0..=10).map(|j| {
+                origin + Vec2::angled(angle + span * (j as f32 / 10.0 - 0.5)) * sign * radius
+            }).collect();
+            painter.add(Shape::line(arc.clone(), Stroke::new(cell * 0.105, tint.gamma_multiply(light))));
+            painter.add(Shape::line(arc, Stroke::new(cell * 0.04, WHITE.gamma_multiply(light))));
+        }
+    }
+
+    let reach = axis * radius * strike * (1.0 - easing::cubic_out(release));
+    if reach.length_sq() > 0.0 {
+        for (width, ink) in [(0.13, tint), (0.055, WHITE)] {
+            painter.line_segment([center - reach, center + reach], Stroke::new(cell * width, ink.gamma_multiply(light)));
+        }
+    }
+    let spark = part(t, 0.2, 0.29);
+    if spark > 0.0 && spark < 1.0 {
+        for sign in [-1.0, 1.0] {
+            let tip = center + axis * radius * sign;
+            for n in -2..=2 {
+                let ray = Vec2::angled(PI * 0.25 + n as f32 * 0.43) * sign;
+                let distance = cell * if n % 2 == 0 { 0.44 } else { 0.28 };
+                let head = tip + ray * distance * easing::cubic_out(spark);
+                let tail = tip + ray * distance * spark;
+                let ink = if n == 0 { WHITE } else { bright(tint) };
+                painter.line_segment([tail, head], Stroke::new(cell * 0.045 * (1.0 - spark), ink));
+            }
         }
     }
 }
