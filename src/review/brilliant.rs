@@ -25,6 +25,11 @@ pub fn is_sacrifice(before: &Game, after: &Game, played: &Played) -> bool {
     })
 }
 
+/// Whether the move simply took a piece that wasn't, or was badly, protected.
+pub fn is_free_capture(after: &Game, played: &Played) -> bool {
+    played.captured.is_some_and(|taken| piece_value(taken) - exchange(after.board(), played.to) >= STAKE)
+}
+
 /// The most that the side to move can win by captures on one square where a piece of `us` stands.
 /// Pawns don't count: giving one is a gambit, not a sacrifice worth two exclamation marks.
 fn offered(board: &Board, us: Color) -> i32 {

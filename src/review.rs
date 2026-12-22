@@ -3,10 +3,10 @@
 //! (https://lichess.org/page/accuracy); the verdicts and their limits follow chess.com's
 //! (https://support.chess.com/en/articles/8572705).
 
-use crate::game::{Game, Outcome};
+use crate::game::{Game, Outcome, Special};
 use crate::player::engine::{Engine, Found, Line, Score};
 use cozy_chess::util::parse_san_move;
-use cozy_chess::{Board, Color, Square};
+use cozy_chess::{Board, Color, Piece, Square};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, mpsc};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -20,7 +20,7 @@ const CARE: u64 = 8;
 pub enum Verdict {
     /// Offers a piece, and it works.
     Brilliant,
-    /// The only good move, found.
+    /// Decided the game's course: every other move would have given a worse result.
     Great,
     Best,
     Excellent,
@@ -309,6 +309,13 @@ async fn analyse(
             eval = evaluate(&mut engine, &game, millis * CARE).await?;
             eval.brilliant = may_be_brilliant(before, &game, was, &eval);
             let _ = tx.send(Ok((n - 1, was.clone())));
+        } else if let Some((before, was)) = &mut previous
+            && opening.is_none()
+            && is_great(before, &game, was)
+        {
+            // Great moves hang on the second-best one, which a short look often gets wrong.
+            *was = Eval { opening: was.opening, brilliant: was.brilliant, ..evaluate(&mut engine, before, millis * CARE / 2).await? };
+            let _ = tx.send(Ok((n - 1, was.clone())));
         }
         previous = Some((game, eval.clone()));
         let _ = tx.send(Ok((n, eval)));
@@ -342,6 +349,52 @@ fn may_be_brilliant(before: &Game, after: &Game, was: &Eval, is: &Eval) -> bool 
         && has_others
         && instead.is_none_or(|other| for_side(chance(other.score), side) < 90.0)
         && brilliant::is_sacrifice(before, after, played)
+}
+
+/// chess.com's description: critical to the outcome, such as turning a losing position into an equal
+/// one or an equal one into a winning one, or the only good move. Its exact limits aren't public, so
+/// these are ours. What anyone would play doesn't count.
+fn is_great(before: &Game, after: &Game, was: &Eval) -> bool {
+    let side = before.turn();
+    let (Some(played), Some(best), Some(second)) = (after.moves().last(), was.lines.first(), was.lines.get(1)) else {
+        return false;
+    };
+    if best.moves.first() != Some(&played.uci) {
+        return false;
+    }
+    let (with, without) = (for_side(chance(best.score), side), for_side(chance(second.score), side));
+    let (result, otherwise) = (Standing::of(with), Standing::of(without));
+    let decides = match with - without {
+        gap if gap >= 15.0 => result != Standing::Losing && otherwise != Standing::Winning,
+        // The others would have been mistakes, and changed the likely result.
+        gap if gap >= 10.0 => result != otherwise,
+        _ => false,
+    };
+    let retakes = played.captured.is_some()
+        && before.moves().last().is_some_and(|m| m.captured.is_some() && m.to == played.to);
+    let obvious = retakes
+        || before.in_check()
+        || played.special == Special::Promotion(Piece::Queen)
+        || brilliant::is_free_capture(after, played);
+    decides && !obvious
+}
+
+/// What a side can expect. The limits are about two and a half pawns.
+#[derive(PartialEq)]
+enum Standing {
+    Losing,
+    Equal,
+    Winning,
+}
+
+impl Standing {
+    fn of(chance: f64) -> Self {
+        match chance {
+            c if c >= 70.0 => Self::Winning,
+            c if c <= 30.0 => Self::Losing,
+            _ => Self::Equal,
+        }
+    }
 }
 
 fn finished(outcome: Outcome) -> Eval {
@@ -397,11 +450,7 @@ fn judge(before: &Game, after: &Game, was: &Eval, is: &Eval, previous: Option<Ve
         return Judged { verdict: Verdict::Brilliant, accuracy: 100.0, better: None };
     }
     if is_best {
-        // Taking back what was just taken is nothing to praise.
-        let recapture = played.captured.is_some()
-            && before.moves().last().is_some_and(|m| m.captured.is_some() && m.to == played.to);
-        let only = was.lines.get(1).is_some_and(|second| from - for_side(chance(second.score), side) >= 15.0);
-        let verdict = if only && !recapture { Verdict::Great } else { Verdict::Best };
+        let verdict = if is_great(before, after, was) { Verdict::Great } else { Verdict::Best };
         return Judged { verdict, accuracy: 100.0, better: None };
     }
     let verdict = match from - to {
@@ -535,6 +584,14 @@ mod tests {
         assert_eq!(verdict("e2e4 e7e5", only, Cp(0)).verdict, Verdict::Great);
         let recapture = eval(Cp(20), &[(Cp(20), "d8d5"), (Cp(400), "a7a6")]);
         assert_eq!(verdict("e2e4 d7d5 e4d5 d8d5", recapture, Cp(20)).verdict, Verdict::Best);
+        let white = |best, second| {
+            let was = eval(Cp(best), &[(Cp(best), "e2e4"), (Cp(second), "d2d4")]);
+            verdict("e2e4", was, Cp(best)).verdict == Verdict::Great
+        };
+        // Equal to winning, losing to equal, and the one good move of a level game.
+        assert!(white(260, 110) && white(-150, -350) && white(150, -50));
+        // Won or lost either way, and too small a difference.
+        assert!(!white(900, 300) && !white(-300, -900) && !white(60, 20) && !white(240, 220));
     }
 
     #[test]
@@ -565,7 +622,7 @@ mod tests {
 
     /// Famous sacrifices and moves that only look like one, judged by the real engine.
     #[test]
-    fn brilliant_moves_with_a_real_engine() {
+    fn brilliant_and_great_moves_with_a_real_engine() {
         let engines = crate::player::engine::discover();
         let Some(engine) = engines.iter().find(|e| e.name.contains("Stockfish")) else {
             eprintln!("skipped: Stockfish isn't installed");
@@ -581,17 +638,25 @@ mod tests {
             ("a trade of queens", "3qk3/ppp2ppp/8/8/8/8/PPPQ1PPP/3RK3 w - - 0 1", "Qxd8+", false),
             ("a luxury when winning anyway", "6k1/5ppp/8/8/8/8/1Q3PPP/QR4K1 w - - 0 1", "Qb8#", false),
         ];
+        let cases = cases.map(|(name, fen, mv, yes)| (name, fen, mv, Verdict::Brilliant, yes));
+        let great = [
+            ("the opposition saves a draw", "8/3k4/8/8/4K3/4P3/8/8 b - - 0 1", "Ke6", Verdict::Great, true),
+            ("a fork turns the game", "r3k3/5ppp/8/3N4/8/8/5PPP/4K3 w - - 0 1", "Nc7+", Verdict::Great, true),
+            ("a queen for free", "q3k3/5ppp/8/8/8/8/5PPP/R3K3 w - - 0 1", "Rxa8+", Verdict::Great, false),
+            ("a normal move", "r3k2r/ppp2ppp/2n2n2/3pp3/3PP3/2N2N2/PPP2PPP/R3K2R w KQkq - 0 1", "O-O-O", Verdict::Great, false),
+        ];
+        let cases: Vec<_> = cases.into_iter().chain(great).collect();
         // Side by side, but few enough not to starve each other.
         for some in cases.chunks(2) {
             let mut running: Vec<_> = some
                 .iter()
-                .map(|(name, fen, mv, expected)| {
+                .map(|(name, fen, mv, wanted, expected)| {
                     let mut g = Game::from_fen(fen).unwrap();
                     g.play(mv).unwrap();
-                    (name, expected, Review::start(rt.handle(), &g, engine, 300, Arc::new(|| {})))
+                    (name, wanted, expected, Review::start(rt.handle(), &g, engine, 300, Arc::new(|| {})))
                 })
                 .collect();
-            for (name, expected, review) in &mut running {
+            for (name, wanted, expected, review) in &mut running {
                 let started = std::time::Instant::now();
                 while !review.done() {
                     review.tick();
@@ -599,7 +664,7 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 let verdict = review.judged[0].as_ref().unwrap().verdict;
-                assert_eq!(verdict == Verdict::Brilliant, **expected, "{name}: {verdict:?}");
+                assert_eq!(verdict == **wanted, **expected, "{name}: {verdict:?}");
             }
         }
     }
