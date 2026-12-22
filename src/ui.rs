@@ -18,6 +18,7 @@ mod chat;
 mod end;
 mod install;
 pub mod look;
+mod motion;
 mod review;
 mod seats;
 mod speech;

@@ -4,6 +4,7 @@
 use crate::game::{Board, Game, Piece, color_name};
 use super::look::{OUTLINE, WHITE};
 use super::art::paint_piece;
+use super::motion::Motion;
 use crate::review::Verdict;
 use crate::table::Arrow;
 use cozy_chess::{Color, File, Rank, Square};
@@ -69,6 +70,9 @@ pub struct BoardView {
     pub flipped: bool,
     picked: Option<Square>,
     dragging: bool,
+    /// The move just made by dragging.
+    dropped: Option<(Square, Square)>,
+    motion: Motion,
     /// A pawn move waiting for its promotion piece.
     promoting: Option<(Square, Square)>,
     /// Arrows; a circle is one that ends where it starts.
@@ -98,6 +102,11 @@ impl BoardView {
         self.promoting = None;
     }
 
+    /// Whether pieces are on their way.
+    pub fn animating(&self) -> bool {
+        self.motion.moving()
+    }
+
     pub fn marks(&self) -> &[(Square, Square)] {
         &self.marks
     }
@@ -120,6 +129,8 @@ impl BoardView {
             self.marks.clear();
             self.marked = fen;
         }
+        let dropped = self.dropped.take();
+        self.motion.follow(ui, game, dropped);
         let area = ui.available_rect_before_wrap();
         let cell = ((area.width().min(area.height()) - 16.0) / 8.0).floor().max(24.0);
         let board = Rect::from_center_size(area.center().round(), Vec2::splat(cell * 8.0));
@@ -141,7 +152,7 @@ impl BoardView {
             Some(if snap && under != from { nearest().unwrap_or(under) } else { under })
         };
 
-        let mut target = None;
+        let (mut target, mut by_drag) = (None, false);
         for square in Square::ALL {
             let mine = active && self.promoting.is_none() && game.board().color_on(square) == Some(game.turn());
             let id = ui.scope_id().with(("square", square as usize));
@@ -172,6 +183,7 @@ impl BoardView {
             if response.drag_stopped_by(PointerButton::Primary) && self.dragging {
                 self.dragging = false;
                 target = response.interact_pointer_pos().and_then(square_at).filter(|s| *s != square);
+                by_drag = target.is_some();
             }
             if response.clicked() && self.promoting.is_none() {
                 if mine {
@@ -192,6 +204,7 @@ impl BoardView {
                     self.promoting = Some((from, to));
                 } else {
                     chosen = Some(first.uci.clone());
+                    self.dropped = by_drag.then_some((from, to));
                 }
             }
             self.picked = None;
@@ -199,6 +212,7 @@ impl BoardView {
 
         let painter = ui.painter();
         self.paint(painter, game, cell, &rect_of);
+        self.motion.paint(painter, game.board(), &rect_of);
         // An arrow may start where the one before it ended, so each side's plan is followed in order.
         let mut plans: [Vec<(Square, Square)>; 2] = Default::default();
         let way = |before: &[(Square, Square)], from: Square, to: Square| -> Vec<Pos2> {
@@ -223,7 +237,8 @@ impl BoardView {
         for (n, (from, to)) in marks.iter().enumerate() {
             paint_mark(painter, &way(&marks[..n], *from, *to), cell, MARK, 0.92, false);
         }
-        if let Some((square, verdict)) = self.notes.badge {
+        // It is stuck on once the piece has arrived.
+        if let Some((square, verdict)) = self.notes.badge.filter(|_| !self.motion.moving()) {
             // On the corner, like chess.com's, but never cut off at the board's edge.
             let corner = rect_of(square).right_top();
             let radius = cell * 0.21;
@@ -284,7 +299,7 @@ impl BoardView {
             if square.rank() == near.1 {
                 painter.text(rect.right_bottom() - vec2(5.0, 3.0), Align2::RIGHT_BOTTOM, square.file(), font, ink);
             }
-            let hidden = self.dragging && self.picked == Some(square);
+            let hidden = self.dragging && self.picked == Some(square) || self.motion.hides(square);
             if let (Some(piece), Some(color), false) =
                 (game.board().piece_on(square), game.board().color_on(square), hidden)
             {

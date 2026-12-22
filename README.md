@@ -106,6 +106,9 @@ during it. Each reads a message before its next move; a move prepared before you
 also speak to each other: those messages are marked "to White" or "to Black", while their comments stay between them
 and you.
 
+**Animations.** Pieces slide to their squares, also when a move is taken back and when you step through a review. A piece
+you drag yourself is simply where you drop it.
+
 **Idea arrows.** In games without a person, each agent (and the engine's voice) can add up to two arrows for its
 ideas: white for White, charcoal for Black, fainter once the opponent has replied. Dashed arrows are
 the replies a player expects from its opponent, in the opponent's colour. Arrows that the piece couldn't follow are

@@ -8,7 +8,12 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 fn window(white: Seat, black: Seat) -> Harness<'static, Option<ChessApp>> {
-    let mut harness = Harness::builder().with_size([1080.0, 740.0]).build_ui_state(
+    window_at(white, black, 0.25)
+}
+
+/// `step` is how many seconds pass from one frame to the next.
+fn window_at(white: Seat, black: Seat, step: f32) -> Harness<'static, Option<ChessApp>> {
+    let mut harness = Harness::builder().with_size([1080.0, 740.0]).with_step_dt(step).build_ui_state(
         move |ui, app: &mut Option<ChessApp>| {
             let app = app.get_or_insert_with(|| {
                 let agents = vec![(BackendKind::Claude, true), (BackendKind::Codex, false)];
@@ -710,4 +715,34 @@ fn a_spectator_writes_to_both_players() {
     let log = h.state().as_ref().unwrap().table.log();
     assert_eq!((log.len(), log[0].text.as_str()), (1, "Play a wild gambit, both of you!"));
     assert!(game(&h).moves().is_empty() && h.state().as_ref().unwrap().table.busy().is_none());
+}
+
+#[test]
+fn pieces_slide_to_their_squares() {
+    let mut h = window_at(Seat::Human, Seat::Human, 0.05);
+    set_position(&mut h, "r3k2r/8/8/3p4/4P3/8/8/R3K2R w KQkq - 0 1");
+    h.run_steps(6);
+    let app = |h: &mut Harness<'_, Option<ChessApp>>, mv: Option<&str>, name: &str| {
+        let table = &mut h.state_mut().as_mut().unwrap().table;
+        match mv {
+            Some(mv) => table.play_human(mv).unwrap(),
+            None => table.undo(),
+        }
+        h.run_steps(1);
+        assert!(h.state().as_ref().unwrap().board.animating(), "{name}");
+        h.run_steps(2);
+        shot(h, name);
+        assert!(h.state().as_ref().unwrap().board.animating(), "{name}");
+        h.run_steps(4);
+        assert!(!h.state().as_ref().unwrap().board.animating(), "{name}");
+    };
+    app(&mut h, Some("e4d5"), "motion-take");
+    app(&mut h, Some("e8c8"), "motion-castle");
+    app(&mut h, None, "motion-back");
+    // A dragged piece is where it was dropped at once.
+    set_position(&mut h, "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
+    h.run_steps(6);
+    drag(&mut h, egui::PointerButton::Primary, "e2 White pawn", "e4");
+    assert_eq!(game(&h).movetext(), "1. e4");
+    assert!(!h.state().as_ref().unwrap().board.animating());
 }
