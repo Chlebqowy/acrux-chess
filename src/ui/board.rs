@@ -12,7 +12,7 @@ use egui::{
     Rect, Role, Sense, Shadow, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
-const LIGHT: Color32 = Color32::from_rgb(0xb9, 0xc5, 0xd8);
+pub(super) const LIGHT: Color32 = Color32::from_rgb(0xb9, 0xc5, 0xd8);
 pub(super) const DARK: Color32 = Color32::from_rgb(0x6e, 0x83, 0xaa);
 const LAST: Color32 = Color32::from_rgba_premultiplied(0x76, 0x6c, 0x38, 0x80);
 const PICKED: Color32 = Color32::from_rgba_premultiplied(0x16, 0x60, 0x40, 0x80);

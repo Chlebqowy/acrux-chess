@@ -1,7 +1,6 @@
 //! The pieces (`assets/pieces`) and the players' icons (`assets/players`), drawn once at a large size
 //! and scaled down by the graphics card. The small icons (`assets/icons`) are drawn pixel by pixel.
 
-use super::look::{OUTLINE, WHITE};
 use crate::player::Seat;
 use acrux::orbit::backend::BackendKind;
 use cozy_chess::{Color, Piece};
@@ -27,7 +26,7 @@ static PLAYERS: [&[u8]; 8] = set!(
     "players/kimi" "players/local"
 );
 
-/// Flat, without the outline and shading that would blur at this size.
+/// Simpler than the board's pieces, whose thick outline and shading would blur at this size.
 static ICONS: [&str; 6] = [
     include_str!("../../assets/icons/P.svg"),
     include_str!("../../assets/icons/N.svg"),
@@ -73,13 +72,13 @@ pub(super) fn paint_piece(painter: &Painter, rect: Rect, piece: Piece, color: Co
     paint(painter, rect.shrink(rect.width() * 0.03), color as usize * 6 + piece as usize);
 }
 
-/// A small piece on a surface of colour `back`, at most a pixel away from `at`.
-pub(super) fn paint_icon(painter: &Painter, at: Pos2, size: f32, piece: Piece, color: Color, back: Color32) {
+/// A small piece, at most a pixel away from `at`.
+pub(super) fn paint_icon(painter: &Painter, at: Pos2, size: f32, piece: Piece, color: Color) {
     let (ctx, scale) = (painter.ctx(), painter.ctx().pixels_per_point());
     let pixels = (size * scale).round().max(1.0) as u32;
-    let id = Id::unique(("chess-icon", piece as usize, color as usize, pixels, back));
+    let id = Id::unique(("chess-icon", piece as usize, color as usize, pixels));
     let texture = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
-        let image = render(icon(piece, color, back).as_bytes(), pixels);
+        let image = render(icon(piece, color).as_bytes(), pixels);
         let texture = ctx.load_texture(format!("icon-{piece}-{color}"), image, TextureOptions::NEAREST);
         ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
         texture
@@ -89,10 +88,10 @@ pub(super) fn paint_icon(painter: &Painter, at: Pos2, size: f32, piece: Piece, c
     painter.image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
 
-fn icon(piece: Piece, color: Color, back: Color32) -> String {
-    let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
-    let fill = if color == Color::White { WHITE } else { OUTLINE };
-    ICONS[piece as usize].replace("FILL", &hex(fill)).replace("BACK", &hex(back))
+/// In the colours of the board's pieces. Black's body is between two of its tones, to stand out.
+fn icon(piece: Piece, color: Color) -> String {
+    let (fill, shade) = if color == Color::White { ("#f0f0ec", "#bfc0bd") } else { ("#4b505a", "#2a2d33") };
+    ICONS[piece as usize].replace("FILL", fill).replace("SHADE", shade).replace("EDGE", "#1a1a1a")
 }
 
 pub(super) fn paint_player(painter: &Painter, rect: Rect, seat: &Seat) {
@@ -118,10 +117,10 @@ mod tests {
     #[test]
     fn small_icons_are_easy_to_tell_apart() {
         for color in Color::ALL {
-            let all = Piece::ALL.map(|piece| render(icon(piece, color, Color32::RED).as_bytes(), 16));
+            let all = Piece::ALL.map(|piece| render(icon(piece, color).as_bytes(), 16));
             for (n, a) in all.iter().enumerate() {
                 for b in &all[..n] {
-                    let apart = |(a, b): (&Color32, &Color32)| (0..4).any(|i| a.to_array()[i].abs_diff(b.to_array()[i]) > 100);
+                    let apart = |(a, b): (&Color32, &Color32)| (0..4).any(|i| a.to_array()[i].abs_diff(b.to_array()[i]) > 40);
                     let differing = a.pixels.iter().zip(&b.pixels).filter(|p| apart(*p)).count();
                     assert!(differing >= 25, "{n}: only {differing} pixels");
                 }

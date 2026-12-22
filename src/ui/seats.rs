@@ -1,6 +1,6 @@
 //! Who plays each side, and their settings.
 
-use super::board::DARK;
+use super::board::{DARK, LIGHT};
 use super::look::{self, OUTLINE, WHITE};
 use super::art::{paint_icon, paint_player};
 use super::{ChessApp, engine_seat};
@@ -230,8 +230,8 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
     for (i, piece) in taken.iter().enumerate() {
         if i > 0 {
             x += match (taken[i - 1] == *piece, piece) {
-                (true, cozy_chess::Piece::Pawn) => 8.0,
-                (true, _) => 11.0,
+                (true, cozy_chess::Piece::Pawn) => 9.0,
+                (true, _) => 12.0,
                 _ => 15.0,
             };
         }
@@ -239,12 +239,13 @@ fn material(ui: &mut Ui, game: &Game, side: Color) {
     }
     let mut end = row.left();
     if !taken.is_empty() {
-        // On a board square's colour, both kinds of pieces show up.
+        // The square's colour on which these pieces show up best.
+        let square = if side == Color::White { LIGHT } else { DARK };
         let back = Rect::from_min_size(row.min, vec2(x + SIZE + 3.0, SIZE));
-        ui.painter().rect_filled(back, 4.0, DARK);
+        ui.painter().rect_filled(back, 4.0, square);
         end = back.right() + 6.0;
         for (x, piece) in spots {
-            paint_icon(ui.painter(), row.min + vec2(x, 0.0), SIZE, piece, !side, DARK);
+            paint_icon(ui.painter(), row.min + vec2(x, 0.0), SIZE, piece, !side);
         }
     }
     if lead != 0 {
