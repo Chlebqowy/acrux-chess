@@ -258,13 +258,13 @@ fn forced(fen: &str, text: &str) -> Game {
 fn illegal_moves_can_be_played() {
     let start = Game::default().fen();
     for (text, san, fen) in [
-        ("d1f7", "Qd1xf7", "rnbqkbnr/pppppQpp/8/8/8/8/PPPPPPPP/RNB1KBNR b KQkq - 0 1"),
-        ("Qh5", "Qd1-h5", "rnbqkbnr/pppppppp/8/7Q/8/8/PPPPPPPP/RNB1KBNR b KQkq - 1 1"),
-        ("Rh1-h4", "Rh1-h4", "rnbqkbnr/pppppppp/8/8/7R/8/PPPPPPPP/RNBQKBN1 b Qkq - 1 1"),
-        ("e2e5", "e2-e5", "rnbqkbnr/pppppppp/8/4P3/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"),
+        ("d1f7", "Qxf7", "rnbqkbnr/pppppQpp/8/8/8/8/PPPPPPPP/RNB1KBNR b KQkq - 0 1"),
+        ("Qh5", "Qh5", "rnbqkbnr/pppppppp/8/7Q/8/8/PPPPPPPP/RNB1KBNR b KQkq - 1 1"),
+        ("Rh1-h4", "Rhh4", "rnbqkbnr/pppppppp/8/8/7R/8/PPPPPPPP/RNBQKBN1 b Qkq - 1 1"),
+        ("e2e5", "e5", "rnbqkbnr/pppppppp/8/4P3/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"),
         // Someone else's piece, and one's own as a victim.
-        ("d8d3", "Qd8-d3", "rnb1kbnr/pppppppp/8/8/8/3q4/PPPPPPPP/RNBQKBNR b KQkq - 1 1"),
-        ("a1a2", "Ra1xa2", "rnbqkbnr/pppppppp/8/8/8/8/RPPPPPPP/1NBQKBNR b Kkq - 0 1"),
+        ("d8d3", "Qd8d3", "rnb1kbnr/pppppppp/8/8/8/3q4/PPPPPPPP/RNBQKBNR b KQkq - 1 1"),
+        ("a1a2", "Raxa2", "rnbqkbnr/pppppppp/8/8/8/8/RPPPPPPP/1NBQKBNR b Kkq - 0 1"),
         ("O-O", "O-O", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQ1RK1 b kq - 0 1"),
     ] {
         let g = forced(&start, text);
@@ -279,7 +279,8 @@ fn illegal_moves_can_be_played() {
     assert_eq!(g.play_unchecked("e4"), Ok(None));
     g.play_unchecked("a7a4").unwrap();
     g.play("d4").unwrap();
-    assert_eq!(g.movetext(), "1. e4 a7-a4 {illegal} 2. d4");
+    assert_eq!(g.movetext(), "1. e4 a4 2. d4");
+    assert!(g.pgn("", "").contains("1. e4 ia7a4 {illegal} 2. d4"));
     assert!(g.uci_position().ends_with(" 2 moves d2d4"), "{}", g.uci_position());
     assert_eq!(g.replay().iter().map(Game::fen).collect::<Vec<_>>().last(), Some(&g.fen()));
     for _ in 0..3 {
@@ -326,4 +327,49 @@ fn arrows_follow_the_pieces() {
     assert!(!white(&[], G1, G3) && !white(&[], E2, E5) && !white(&[], E4, E5) && !white(&[], E7, E5));
     // A plan in two steps.
     assert!(white(&[(G1, F3)], F3, E5) && !white(&[(G1, F3)], F3, F5) && !white(&[], F3, E5));
+}
+
+#[test]
+fn illegal_moves_have_their_own_notation() {
+    let start = Game::default().fen();
+    let lone = "4k3/8/8/8/3n4/8/P7/K3N3 w - - 0 1";
+    for (fen, text, san, shown) in [
+        (lone, "a1a3", "Ka3", "Kia1a3"),
+        (&start, "d1f7", "Qxf7", "Qixd1f7"),
+        (&start, "e2e5", "e5", "ie2e5"),
+        // Pieces that nobody had.
+        (lone, "Qb1", "Qb1", "Qi--b1"),
+        (lone, "Rd4", "Rxd4", "Rix--d4"),
+        (lone, "Qh5b1", "Qb1", "Qi--b1"),
+        (lone, "Q@b1", "Qb1", "Qi--b1"),
+        (lone, "P@b3", "b3", "i--b3"),
+        // Agents get the starting square, or a part of it, only where an ordinary move would need it.
+        (&start, "b1e5", "Nbe5", "Nib1e5"),
+        ("4k3/8/8/8/8/N7/8/N3K3 w - - 0 1", "a1h8", "N1h8", "Nia1h8"),
+        ("4k3/8/8/8/8/N7/8/N1N1K3 w - - 0 1", "a1h8", "Na1h8", "Nia1h8"),
+        (&start, "e2d7", "exd7", "ixe2d7"),
+        ("4k3/8/8/8/8/P7/P7/4K3 w - - 0 1", "a2a5", "a2a5", "ia2a5"),
+        // One's own piece is lost, and castling moves two.
+        (&start, "a1a2", "Raxa2", "Ria1a2 ia2--"),
+        (&start, "O-O", "O-O", "Kie1g1 Rih1f1 Bif1-- Nig1--"),
+        ("4kr2/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1", "O-O", "Kie1g1 Rih1f1"),
+        ("k7/8/8/P7/8/8/8/7K w - - 0 1", "a5b8", "a5b8=Q", "ia5b8=Q"),
+    ] {
+        let g = forced(fen, text);
+        let m = &g.moves()[0];
+        assert_eq!((m.san.as_str(), m.shown.as_str()), (san, shown), "{text}");
+        // A saved game is played again from this spelling.
+        assert_eq!(forced(fen, &m.uci).fen(), g.fen(), "{}", m.uci);
+        assert_eq!(m.new, shown.contains("i--") || shown.contains("ix--"));
+    }
+    assert_eq!(forced(lone, "Qb1").fen(), "4k3/8/8/8/3n4/8/P7/KQ2N3 b - - 0 1");
+    // Sixteen pieces a side is the most there can be.
+    assert!(Game::default().play_unchecked("Q@h5").is_err());
+    let mut g = Game::from_fen(lone).unwrap();
+    // No second king, no pawn on the last rank, and an unnamed piece can't appear.
+    for text in ["K@d1", "P@d8", "h5b1", "Q@z9", "@a1"] {
+        assert!(g.play_unchecked(text).is_err(), "{text}");
+    }
+    g.play("Nf3").unwrap();
+    assert_eq!(g.moves()[0].shown, "Nf3");
 }

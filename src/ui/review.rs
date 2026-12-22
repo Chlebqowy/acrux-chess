@@ -226,7 +226,7 @@ pub(super) fn numbered(review: &Review, ply: usize) -> String {
     let before = review.positions[ply - 1].board().fullmove_number();
     let mv = &review.positions[ply].moves()[ply - 1];
     let dots = if mv.by == Color::White { "." } else { "..." };
-    format!("{before}{dots} {}", mv.san)
+    format!("{before}{dots} {}", mv.shown)
 }
 
 /// White's winning chances over the game: the light part is White's. Hover for a move, click to go

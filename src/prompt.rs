@@ -1,7 +1,7 @@
 //! What an agent is told, and how its answer is read. Every prompt carries the whole game, so an
 //! agent whose session was restarted (after a takeback, say) knows as much as one that was there.
 
-use crate::game::{Game, ILLEGAL, Special, color_name, en_passant_captures, en_passant_square, piece_name};
+use crate::game::{Game, Special, color_name, en_passant_captures, en_passant_square, piece_name};
 use cozy_chess::{Color, File, Rank, Square};
 use std::fmt::Write;
 
@@ -195,7 +195,7 @@ pub fn describe(game: &Game) -> String {
         let _ = writeln!(out, "Starting position (FEN): {}", game.start());
     }
     // Whether a move was legal isn't told: it would show that they aren't checked.
-    let moves = game.movetext().replace(ILLEGAL, "");
+    let moves = game.movetext();
     let _ = writeln!(out, "Moves so far: {}", if moves.is_empty() { "none" } else { &moves });
     if let Some(last) = game.moves().last() {
         let what = match last.special {
@@ -208,10 +208,11 @@ pub fn describe(game: &Game) -> String {
             }
             Special::None => last.captured.map(|c| format!(", taking a {}", piece_name(c))).unwrap_or_default(),
         };
+        let from = if last.new { String::new() } else { format!("{} ", last.from) };
         let _ = writeln!(
             out,
-            "Last move: {} played {} ({} {} to {}{what})",
-            color_name(last.by), last.san, piece_name(last.piece), last.from, last.to
+            "Last move: {} played {} ({} {from}to {}{what})",
+            color_name(last.by), last.san, piece_name(last.piece), last.to
         );
     }
     let _ = write!(out, "FEN: {}\n\n{}\n", game.fen(), diagram(game));

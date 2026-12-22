@@ -9,8 +9,8 @@ mod illegal;
 #[cfg(test)]
 mod tests;
 
-/// Marks an illegal move in the move text, as a PGN comment.
-pub const ILLEGAL: &str = " {illegal}";
+/// Marks an illegal move in a PGN, as a PGN comment.
+const ILLEGAL: &str = " {illegal}";
 
 /// A legal move with its two spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +45,13 @@ pub struct Played {
     pub from: Square,
     pub to: Square,
     pub uci: String,
+    /// What agents read. Looks like any other move.
     pub san: String,
+    /// What people read. Illegal moves have a notation of their own: `Kia1a3` for a piece that went
+    /// somewhere, `Qi--a1` for one that appeared (`Qix--a1` if it took something), `Ria1--` for one that vanished.
+    pub shown: String,
+    /// The piece came from nowhere; `from` is then the same as `to`.
+    pub new: bool,
     pub piece: Piece,
     pub captured: Option<Piece>,
     pub special: Special,
@@ -271,7 +277,7 @@ impl Game {
         let to = legal.to();
         self.legal = legal_moves(&after);
         self.positions.push(after);
-        self.moves.push(Played { by, from: legal.mv.from, to, uci: legal.uci, san: legal.san, piece, captured, special, legal: true });
+        self.moves.push(Played { by, from: legal.mv.from, to, uci: legal.uci, shown: legal.san.clone(), san: legal.san, new: false, piece, captured, special, legal: true });
         Ok(&self.moves[self.moves.len() - 1])
     }
 
@@ -298,12 +304,18 @@ impl Game {
             to: forced.to,
             uci: forced.uci,
             san: forced.san,
+            shown: forced.shown,
+            new: forced.new,
             piece: forced.piece,
             captured: forced.captured,
             special: forced.promotion.map_or(Special::None, Special::Promotion),
             legal: false,
         });
-        Ok(Some(why))
+        Ok(Some(if forced.new {
+            format!("{text} is illegal: there was no such {}, so a new one appeared", piece_name(forced.piece))
+        } else {
+            why
+        }))
     }
 
     /// Takes back one move (or a resignation). `false` at the start.
@@ -423,13 +435,14 @@ impl Game {
         out
     }
 
-    /// `1. e4 e5 2. Nf3`, or `12... Kd8 13. Qe2` from a position with Black to move.
+    /// `1. e4 e5 2. Nf3`, or `12... Kd8 13. Qe2` from a position with Black to move. For agents: it
+    /// doesn't tell which moves were illegal.
     pub fn movetext(&self) -> String {
         Self::movetext_of(&self.moves, self.start().fullmove_number())
     }
 
     pub fn movetext_of(moves: &[Played], number: u16) -> String {
-        Self::annotated(moves, number, |_| "")
+        Self::numbered(moves, number, |_, m| m.san.clone())
     }
 
     /// The first `max` moves of a line an engine expects from here, with their numbered text.
@@ -445,8 +458,7 @@ impl Game {
         (new, text)
     }
 
-    /// Move text with a sign after each move. Illegal moves are marked with a PGN comment.
-    pub fn annotated(moves: &[Played], mut number: u16, sign: impl Fn(usize) -> &'static str) -> String {
+    fn numbered(moves: &[Played], mut number: u16, name: impl Fn(usize, &Played) -> String) -> String {
         let mut out = Vec::new();
         for (i, m) in moves.iter().enumerate() {
             match m.by {
@@ -454,7 +466,7 @@ impl Game {
                 Color::Black if i == 0 => out.push(format!("{number}...")),
                 Color::Black => {}
             }
-            out.push(format!("{}{}", m.san, if m.legal { sign(i) } else { ILLEGAL }));
+            out.push(name(i, m));
             if m.by == Color::Black {
                 number += 1;
             }
@@ -471,7 +483,9 @@ impl Game {
         if !self.is_standard_start() {
             out += &(tag("SetUp", "1") + &tag("FEN", &self.start().to_string()));
         }
-        let text = self.movetext();
+        let text = Self::numbered(&self.moves, self.start().fullmove_number(), |_, m| {
+            format!("{}{}", m.shown, if m.legal { "" } else { ILLEGAL })
+        });
         format!("{out}\n{text}{}{result}\n", if text.is_empty() { "" } else { " " })
     }
 }

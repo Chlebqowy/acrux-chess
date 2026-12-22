@@ -104,7 +104,7 @@ fn unchecked_games_play_illegal_moves() {
     t.set_unchecked(true);
     awaiting(&mut t, Color::White, Some(1));
     t.answer("Surprise.\nMOVE: d1f7");
-    assert_eq!(t.game.movetext(), "1. Qd1xf7 {illegal}");
+    assert_eq!(t.game.movetext(), "1. Qxf7");
     assert!(t.log()[0].text.contains("can't reach f7"));
     assert!(t.trouble().is_none());
 
@@ -255,14 +255,16 @@ fn arrows_belong_to_a_move() {
 fn agents_arent_told_that_moves_go_unchecked() {
     let mut t = table(agent(), agent());
     t.set_unchecked(true);
-    t.game.play_unchecked("d1f7").unwrap();
-    assert!(t.game.movetext().contains("illegal"));
+    for mv in ["a1a2", "a7a4", "Q@h5"] {
+        t.game.play_unchecked(mv).unwrap();
+    }
+    assert!(t.game.moves()[0].shown == "Ria1a2 ia2--" && t.game.moves()[2].shown == "Qi--h5" && t.game.pgn("", "").contains("{illegal}"));
     let side = Color::Black;
     let sent = prompt::briefing(side, "x", false, t.checked(), &[])
         + &prompt::move_request(&t.game, side, t.checked(), true, "", &[])
         + &prompt::rejection(&t.game, t.checked(), "There is no piece on e5")
         + &prompt::voice_request(&t.game, None, "");
-    for hint in ["legal", "rules", "checked", "obody", "as you wrote it"] {
+    for hint in ["legal", "rules", "checked", "obody", "as you wrote it", "Qi", "--", "@"] {
         assert!(!sent.contains(hint), "{hint}: {sent}");
     }
     // The usual game does say so.

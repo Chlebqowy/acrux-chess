@@ -92,8 +92,8 @@ pub(super) fn banner(ui: &mut Ui, review: &Review, ply: usize, height: f32) {
     let judged = ply.checked_sub(1).and_then(|n| review.judged[n].as_ref());
     let title = match judged {
         _ if ply == 0 => "Starting position".to_owned(),
-        Some(j) => format!("{} {}", review.positions[ply].moves()[ply - 1].san, j.verdict.phrase()),
-        None => review.positions[ply].moves()[ply - 1].san.clone(),
+        Some(j) => format!("{} {}", review.positions[ply].moves()[ply - 1].shown, j.verdict.phrase()),
+        None => review.positions[ply].moves()[ply - 1].shown.clone(),
     };
     let detail = match judged {
         Some(j) if j.better.is_some() => {
@@ -172,7 +172,7 @@ pub(super) fn moves(ui: &mut Ui, game: &Game, review: Option<&Review>, current: 
 fn tile(ui: &Ui, game: &Game, review: Option<&Review>, ply: usize, rect: Rect, current: bool) -> egui::Response {
     let sense = if review.is_some() { Sense::click() } else { Sense::hover() };
     let response = ui.interact(rect, ui.scope_id().with(("tile", ply)), sense);
-    let san = &game.moves()[ply - 1].san;
+    let san = &game.moves()[ply - 1].shown;
     let verdict = review.and_then(|r| r.judged[ply - 1].as_ref()).map(|j| j.verdict);
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, true, format!("{san}, {}", verdict.map_or("not judged", Verdict::name)))
@@ -193,10 +193,15 @@ fn tile(ui: &Ui, game: &Game, review: Option<&Review>, ply: usize, rect: Rect, c
     }
     let strong = ui.visuals().strong_text_color();
     let indent = if review.is_some() { 31.0 } else { 11.0 };
-    painter.text(pos2(rect.left() + indent, rect.center().y), Align2::LEFT_CENTER, san, FontId::proportional(14.0), strong);
+    let mut right = rect.right() - 7.0;
     if let Some(eval) = review.and_then(|r| r.evals[ply].as_ref()) {
         let font = FontId::proportional(11.0);
-        painter.text(pos2(rect.right() - 7.0, rect.center().y), Align2::RIGHT_CENTER, &eval.text, font, ui.visuals().text_color());
+        right = painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, &eval.text, font, ui.visuals().text_color()).left() - 6.0;
     }
-    response
+    let mut job = egui::text::LayoutJob::simple_singleline(san.clone(), FontId::proportional(14.0), strong);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - rect.left() - indent);
+    let text = painter.layout_job(job);
+    let cut = text.elided;
+    painter.galley(pos2(rect.left() + indent, rect.center().y - text.size().y / 2.0), text, strong);
+    if cut { response.on_hover_text(san) } else { response }
 }

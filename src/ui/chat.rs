@@ -38,7 +38,7 @@ impl ChessApp {
             match entry.kind {
                 EntryKind::Said => {
                     let mv = entry.about.filter(|_| self.table.chat_partner().is_none());
-                    let mv = mv.and_then(|n| self.table.game.moves().get(n - 1)).map(|m| m.san.as_str());
+                    let mv = mv.and_then(|n| self.table.game.moves().get(n - 1)).map(|m| m.shown.as_str());
                     self.bubble(ui, entry.from, mv, RichText::new(&entry.text));
                 }
                 EntryKind::Note => {

@@ -29,7 +29,9 @@ errors with the better move, and arrow keys to step through.
 
 **Games without a person** go one move per click (or right arrow key) unless "Move by move" is off. They can have
 a live review beside the board, and "Allow illegal moves" turns the checking off: a piece goes wherever the player
-says, agents aren't told that nobody checks (they just get no list of legal moves), and losing the king ends the game. Agents write a commentary
+says, agents aren't told that nobody checks (they just get no list of legal moves), and losing the king ends the game. A named piece
+that isn't on the board appears, up to sixteen a side. People see such moves in a notation of their own, with an `i` after the piece: `Kia1a3` went
+from a1 to a3, `Qi--a1` appeared, `Qix--a1` appeared and took a piece, `Ria1--` vanished. Agents see ordinary moves. Agents write a commentary
 on each move, and a model in a session of its own speaks for the engine from its evaluation and the start of its
 line. Neither player ever sees the other's comments.
 
