@@ -151,4 +151,8 @@ ideas: white for White, charcoal for Black, fainter once the opponent has replie
 the replies a player expects from its opponent, in the opponent's colour. Arrows that the piece couldn't follow are
 dropped. Green is the review's better move, orange your own (right mouse button).
 
+**Notes for a recording.** Press **/** and type to put a text box where the mouse is; Enter or Escape hides it. It wraps
+at half the window's width. Click the board to go on playing while it stays visible, and press **/** again to write more.
+Drag it by its edge to move it. It works in games, reviews and saved games, and is never sent to the players or saved.
+
 The typeface is [Inter](https://rsms.me/inter/) (OFL, `assets/fonts/INTER_OFL.txt`).

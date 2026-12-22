@@ -21,6 +21,7 @@ mod files;
 mod install;
 pub mod look;
 mod motion;
+mod note;
 mod replay;
 mod review;
 mod seats;
@@ -48,6 +49,7 @@ pub struct ChessApp {
     draft: String,
     recipient: Option<Color>,
     chat_fullscreen: bool,
+    note: note::Note,
     fen: String,
     message: Option<String>,
     pub review: Option<Review>,
@@ -129,6 +131,7 @@ impl ChessApp {
             draft: String::new(),
             recipient: None,
             chat_fullscreen: false,
+            note: note::Note::default(),
             fen: String::new(),
             message: None,
             review: None,
@@ -440,7 +443,10 @@ impl eframe::App for ChessApp {
 
 impl ChessApp {
     pub fn show(&mut self, ui: &mut Ui) {
+        let room = ui.available_rect_before_wrap();
+        self.note.keys(ui);
         self.draw(ui);
+        self.note.show(ui, room);
         if let Some(Err(why)) = self.keeper.as_mut().map(|k| k.keep(&self.table)) {
             self.message = Some(why);
         }

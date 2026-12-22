@@ -987,3 +987,65 @@ fn spectator_can_choose_commentary_and_a_player_to_explain() {
     h.get_by_label("Ask Black · Local LLM");
     shot(&mut h, "explain-move");
 }
+
+#[test]
+fn a_note_is_written_over_the_board() {
+    let mut h = window(Seat::Human, Seat::agent(BackendKind::Claude));
+    let text = |h: &mut Harness<'_, Option<ChessApp>>, text: &str| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+    };
+    h.event(egui::Event::PointerMoved(egui::pos2(60.0, 600.0)));
+    h.run_steps(1);
+    text(&mut h, "/");
+    text(&mut h, "Watch this pawn w/ care");
+    shot(&mut h, "note");
+    // Without the slash that opened it, but with later ones.
+    assert_eq!(h.get_by_label("Note").value().as_deref(), Some("Watch this pawn w/ care"));
+    shot(&mut h, "note");
+    // Its edge moves it.
+    let before = h.get_by_label("Note").rect();
+    assert!(before.height() < 40.0, "it fits on one line");
+    assert!((before.left() - 60.0).abs() < 40.0 && (before.top() - 600.0).abs() < 40.0, "it opens at the mouse: {before:?}");
+    let edge = before.left_center() - egui::vec2(9.0, 0.0);
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let up = egui::vec2(0.0, -400.0);
+    for event in [egui::Event::PointerMoved(edge), press(edge, true), egui::Event::PointerMoved(edge + up), press(edge + up, false)] {
+        h.event(event);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!((h.get_by_label("Note").rect().top() - before.top() - up.y).abs() < 2.0);
+    shot(&mut h, "note-moved");
+    // It stays while a move is played.
+    set_position(&mut h, "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
+    h.state_mut().as_mut().unwrap().table.set_seat(cozy_chess::Color::Black, Seat::Human);
+    h.run_steps(3);
+    click(&mut h, &["e2 White pawn", "e4"]);
+    assert_eq!(game(&h).movetext(), "1. e4");
+    assert!(h.query_by_label("Note").is_some());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Note").is_none());
+    // It opens empty again, and hides while it is being written in too.
+    text(&mut h, "/");
+    assert_eq!(h.get_by_label("Note").value().unwrap_or_default(), "");
+    text(&mut h, &"A long line that goes on. ".repeat(6));
+    let long = h.get_by_label("Note").rect();
+    assert!(long.width() <= 540.0 && long.height() > 50.0, "it wraps at half the window: {long:?}");
+    shot(&mut h, "note-wrapped");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Note").is_none());
+}
+
+#[test]
+fn a_slash_in_the_chat_opens_no_note() {
+    let mut h = window(Seat::Human, Seat::agent(BackendKind::Claude));
+    h.get_by_role(egui::accesskit::Role::TextInput).focus();
+    h.run_steps(3);
+    h.event(egui::Event::Text("/".into()));
+    h.run_steps(3);
+    assert!(h.query_by_label("Note").is_none());
+    assert_eq!(h.get_by_role(egui::accesskit::Role::TextInput).value().as_deref(), Some("/"));
+}
