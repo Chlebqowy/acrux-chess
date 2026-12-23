@@ -867,6 +867,16 @@ mod tests {
         h.get_by_label(BackendKind::Claude.label()).click();
         h.run_steps(4);
         assert!(h.query_by_label("Player 1 name").is_none());
+        h.get_by_label("Player 1 agent name").focus();
+        h.run_steps(2);
+        h.get_by_label("Player 1 agent name").type_text("Robin");
+        h.run_steps(2);
+        assert!(
+            h.get_by_label("Player 1 agent name")
+                .value()
+                .unwrap()
+                .contains("Robin")
+        );
         assert!((h.get_by_label("Player 1 model").rect().left() - x).abs() < 2.);
         h.get_by_label("Player 1 effort");
         h.get_by_label("Player 1's playstyle");
