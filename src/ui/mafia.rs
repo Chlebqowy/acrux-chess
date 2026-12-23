@@ -55,6 +55,8 @@ pub(super) struct Table {
     #[serde(skip)]
     batch: Option<agents::Batch>,
     #[serde(skip)]
+    pace: agents::Pace,
+    #[serde(skip)]
     session: u64,
     players: Vec<Player>,
     counts: [usize; 3],
@@ -87,6 +89,7 @@ impl Default for Table {
             setup_changed: false,
             checkpoint: Default::default(),
             batch: None,
+            pace: Default::default(),
             session: 0,
             players: vec![],
             counts: [1, 1, 1],
@@ -613,12 +616,15 @@ impl Table {
             });
         if over && self.phase == Phase::Lobby {
             speech.stop();
+            self.pace = Default::default();
         }
         // Drain even when muted so enabling speech never replays old chat.
         for (index, voice) in self.pending_speech.drain(..) {
             let owner = voice_owner(&self.players, voice);
             let blend = speech.town_voice(owner.as_deref(), &self.voices[voice]);
             speech.read_public(&self.messages[index].1, blend);
+            // Even muted or very short lines get a gap before the next reply.
+            self.pace = agents::Pace::Speaking;
         }
     }
 
@@ -930,6 +936,21 @@ impl Table {
     fn chat(&mut self, ui: &mut Ui) {
         let role = self.channel();
         ui.horizontal_wrapped(|ui| {
+            if let Some(batch) = &mut self.batch {
+                let label = if batch.paused {
+                    "Resume agents"
+                } else {
+                    "Pause agents"
+                };
+                if ui
+                    .button(label)
+                    .on_hover_text("Let the current line finish and hold replies while you write.")
+                    .clicked()
+                {
+                    batch.paused = !batch.paused;
+                    ui.ctx().request_repaint();
+                }
+            }
             if ui.selectable_label(!self.private, "Town chat").clicked() {
                 self.private = false;
                 self.draft.clear()
@@ -1190,6 +1211,13 @@ mod tests {
         h.get_by_label("Ask agents to chat").click();
         h.run_steps(3);
         h.get_by_label("Send");
+        h.get_by_label("Agents are thinking…");
+        h.get_by_label("Pause agents").click();
+        h.run_steps(3);
+        h.get_by_label("Agents paused");
+        h.get_by_label("Send");
+        h.get_by_label("Resume agents").click();
+        h.run_steps(3);
         h.get_by_label("Agents are thinking…");
         h.get_by_label("Stop agents").click();
         h.run_steps(3);

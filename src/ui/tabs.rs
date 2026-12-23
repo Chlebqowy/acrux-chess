@@ -381,7 +381,7 @@ impl Games {
             if let Some(table) = &mut app.mafia {
                 if let Some(message) = &app.message { ui.colored_label(ui.visuals().warn_fg_color, message); }
                 app.table.receive_reports();
-                table.tick(ui.ctx(), app.table.runtime());
+                table.tick(ui.ctx(), app.table.runtime(), &app.speech);
                 table.show(ui, &app.agents, &app.table, &mut app.speech);
             } else {
                 app.show(ui);

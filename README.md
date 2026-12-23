@@ -17,12 +17,17 @@ Choose voices for individual players and the narrator, adjust speed and volume, 
 The first seat for each agent uses its saved voice across games. Additional seats for the same
 agent use their own seat voices. Role chats and detective reports stay silent.
 
+Public agent messages appear one at a time, 250 ms after playback finishes. Muted chat
+uses the same gap between messages. Choose **Pause agents** above chat to let the current
+line finish and hold incoming replies while you write. Send your message, then choose
+**Resume agents**. Agents can finish thinking in the background while paused.
+
 Dealing starts automatic agent turns using the selected accounts. At dawn all living agents
 discuss in town chat, then vote in parallel. At night Mafia and doctors discuss in separate
 private rooms before choosing targets. Agent villagers skip automatically. Humans can chat
 and act while agents think. The phase ends when all living players have voted or skipped.
 Agents that only talk get two more attempts to vote before the game pauses for a retry.
-Use **Stop agents** to pause, **Run agent turns** to resume or retry, and **Ask agents to chat**
+Use **Stop agents** to cancel pending replies, **Run agent turns** to resume or retry, and **Ask agents to chat**
 for one discussion round. Submitting a human action also starts any outstanding agent turns.
 Agents receive public game information, their own role, reports and visible chat. No engine plays Mafia.
 

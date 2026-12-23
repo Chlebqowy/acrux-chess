@@ -2,7 +2,39 @@ use super::*;
 use crate::player::{Ask, Report, Reporter, Say, Seat, Worker};
 use std::sync::{Arc, mpsc};
 
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) enum Pace {
+    #[default]
+    Ready,
+    Speaking,
+    Cooling(Instant),
+}
+
+impl Pace {
+    pub(super) fn wait(&mut self, now: Instant, speaking: bool) -> Option<Duration> {
+        if speaking {
+            *self = Self::Speaking;
+            // Playback normally wakes the UI. Also recheck if playback is interrupted.
+            return Some(Duration::from_millis(250));
+        }
+        if matches!(self, Self::Speaking) {
+            *self = Self::Cooling(now + Duration::from_millis(250));
+        }
+        if let Self::Cooling(until) = *self {
+            if now < until {
+                return Some(until - now);
+            }
+            *self = Self::Ready;
+        }
+        None
+    }
+}
+
 pub(super) struct Batch {
+    pub(super) paused: bool,
+    finishing: bool,
     act: bool,
     discuss: bool,
     pending: Vec<(usize, mpsc::Receiver<Report>)>,
@@ -186,6 +218,8 @@ impl Table {
         }
         self.error.clear();
         self.batch = Some(Batch {
+            paused: false,
+            finishing: false,
             act,
             discuss: act,
             pending: vec![],
@@ -195,8 +229,12 @@ impl Table {
     }
 
     pub(super) fn agent_controls(&mut self, ui: &mut Ui) {
-        if self.batch.is_some() {
-            ui.label("Agents are thinking…");
+        if let Some(batch) = &self.batch {
+            ui.label(if batch.paused {
+                "Agents paused"
+            } else {
+                "Agents are thinking…"
+            });
             if ui.button("Stop agents").clicked() {
                 for p in &mut self.players {
                     p.worker = None;
@@ -316,14 +354,38 @@ impl Table {
         }
         true
     }
-    pub(in crate::ui) fn tick(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Handle) {
+    pub(in crate::ui) fn tick(
+        &mut self,
+        ctx: &egui::Context,
+        rt: &tokio::runtime::Handle,
+        speech: &Speech,
+    ) {
+        if let Some(delay) = self.pace.wait(Instant::now(), speech.open() > 0) {
+            if self.batch.is_some() {
+                ctx.request_repaint_after(delay);
+            }
+            return;
+        }
+        self.advance(ctx, rt);
+    }
+
+    fn advance(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Handle) {
+        if self.batch.as_ref().is_some_and(|b| b.paused) {
+            return;
+        }
         let Some(mut batch) = self.batch.take() else {
             return;
         };
         let acting = batch.act && !batch.discuss;
-        if !batch.pending.is_empty() {
+        if batch.finishing || !batch.pending.is_empty() {
+            batch.finishing = false;
+            let mut posted = false;
             let mut waiting = vec![];
             'replies: for (i, rx) in batch.pending.drain(..) {
+                if posted {
+                    waiting.push((i, rx));
+                    continue;
+                }
                 let reply = loop {
                     match rx.try_recv() {
                         Ok(Report::Say {
@@ -344,16 +406,23 @@ impl Table {
                 };
                 self.players[i].worker = None;
                 let night = self.phase == Phase::Night;
+                let before = self.pending_speech.len();
                 if !reply.is_some_and(|s| self.accept(i, acting, &s)) {
                     batch.failed = true;
                 }
+                posted = self.pending_speech.len() > before;
                 if night != (self.phase == Phase::Night) || self.phase == Phase::Over {
                     ctx.request_repaint();
                     return;
                 }
             }
             batch.pending = waiting;
-            if !batch.pending.is_empty() {
+            // Let the final line play before requesting votes, too.
+            batch.finishing = posted && batch.pending.is_empty();
+            if posted || !batch.pending.is_empty() {
+                if posted {
+                    ctx.request_repaint();
+                }
                 self.batch = Some(batch);
                 return;
             }
@@ -428,6 +497,55 @@ impl Table {
 mod tests {
     use super::*;
     #[test]
+    fn speech_cooldown_starts_after_playback_and_restarts_for_an_interruption() {
+        let mut pace = Pace::default();
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        assert!(pace.wait(now, false).is_none());
+        assert!(pace.wait(now, true).is_some());
+        assert_eq!(pace.wait(now + ms(3000), false), Some(ms(250)));
+        assert_eq!(pace.wait(now + ms(3249), false), Some(ms(1)));
+        assert!(pace.wait(now + ms(3249), true).is_some());
+        assert_eq!(pace.wait(now + ms(5000), false), Some(ms(250)));
+        assert_eq!(pace.wait(now + ms(5250), false), None);
+    }
+
+    #[test]
+    fn pause_keeps_ready_replies_and_allows_a_human_to_interject() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut t = Table::default();
+        t.seat = Some(0);
+        for p in &mut t.players[1..3] {
+            p.seat = Seat::agent(BackendKind::Claude);
+        }
+        t.request_agents(false);
+        for i in 1..3 {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Report::Say {
+                id: 0,
+                say: Say::Done(r#"{"message":"hello"}"#.into()),
+            })
+            .unwrap();
+            t.batch.as_mut().unwrap().pending.push((i, rx));
+        }
+        t.advance(&ctx, rt.handle());
+        assert_eq!(t.messages.len(), 1);
+        t.batch.as_mut().unwrap().paused = true;
+        t.draft = "my turn".into();
+        t.send();
+        t.advance(&ctx, rt.handle());
+        assert_eq!(t.messages.len(), 2);
+        assert!(t.messages[1].1.contains("my turn"));
+        t.batch.as_mut().unwrap().paused = false;
+        t.advance(&ctx, rt.handle());
+        assert_eq!(t.messages.len(), 3);
+        assert!(t.messages[2].1.contains("Player 3"));
+    }
+
+    #[test]
     fn unnamed_agents_follow_models_without_overwriting_names() {
         let mut t = Table::default();
         for i in 0..3 {
@@ -474,7 +592,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        t.tick(&egui::Context::default(), rt.handle());
+        t.advance(&egui::Context::default(), rt.handle());
         assert_eq!(t.phase, Phase::Day);
         assert!(t.batch.take().unwrap().discuss);
         t.players[1].ready = true;
@@ -503,7 +621,7 @@ mod tests {
         t.phase = Phase::Night;
         t.round = 1;
         t.request_agents(true);
-        t.tick(&ctx, rt.handle());
+        t.advance(&ctx, rt.handle());
         fn reply(t: &mut Table, targets: &[Option<usize>]) {
             let batch = t.batch.as_mut().unwrap();
             assert_eq!(batch.pending.len(), targets.len());
@@ -519,24 +637,26 @@ mod tests {
             }
         }
         reply(&mut t, &[None; 4]);
-        t.tick(&ctx, rt.handle());
+        t.advance(&ctx, rt.handle());
         assert!(t.prompt(0, true).contains("plan 1"));
         assert!(!t.prompt(0, true).contains("plan 2"));
         assert!(t.prompt(2, true).contains("plan 3"));
         assert!(!t.prompt(2, true).contains("plan 0"));
         reply(&mut t, &[Some(5), None, Some(5), Some(5)]);
-        t.tick(&ctx, rt.handle());
+        t.advance(&ctx, rt.handle());
         assert!(!t.players[1].ready);
         assert_eq!(t.batch.as_ref().unwrap().pending[0].0, 1);
         reply(&mut t, &[Some(5)]);
-        t.tick(&ctx, rt.handle());
+        t.advance(&ctx, rt.handle());
         assert_eq!(t.phase, Phase::Night);
         t.seat = Some(6);
         t.submit(None);
         assert_eq!(t.phase, Phase::Day);
-        t.tick(&ctx, rt.handle());
+        t.advance(&ctx, rt.handle());
         reply(&mut t, &[None; 6]);
-        t.tick(&ctx, rt.handle());
+        for _ in 0..7 {
+            t.advance(&ctx, rt.handle());
+        }
         assert!(
             t.messages
                 .iter()
@@ -548,7 +668,9 @@ mod tests {
             &mut t,
             &[Some(2), Some(1), Some(1), Some(1), Some(1), Some(1)],
         );
-        t.tick(&ctx, rt.handle());
+        for _ in 0..6 {
+            t.advance(&ctx, rt.handle());
+        }
         assert_eq!(t.phase, Phase::Night);
         assert_eq!(t.round, 2);
         assert!(t.players[0].dead);
