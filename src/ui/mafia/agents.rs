@@ -17,6 +17,7 @@ impl Table {
         models: &crate::table::Table,
     ) {
         use crate::ui::seats;
+        let solo = self.sole_human();
         for i in 0..self.players.len() {
             let p = &mut self.players[i];
             let label = format!("Player {}", i + 1);
@@ -35,7 +36,9 @@ impl Table {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.;
                         ui.horizontal(|ui| {
-                            if human {
+                            if solo == Some(i) {
+                                ui.weak(format!("{label} · You"));
+                            } else if human {
                                 select = ui
                                     .small_button(&label)
                                     .on_hover_text("Select for PIN entry")

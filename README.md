@@ -8,9 +8,9 @@ Choose **+ New tab → Mafia** to enter the lobby. Use the sidebar to choose 3�
 doctors and detectives. Remaining seats are villagers. Mafia must start in the minority.
 Changes to the counts appear in chat automatically. Each card pairs the player menu with
 a name field for humans or a model selector for agents. Name each agent above its model selector. Agents introduce themselves by name in lobby chat and have effort and playstyle settings.
-Click a human seat’s player number to select it for PIN entry.
-Each human claims a seat with a disposable PIN, chats in the lobby,
-then chooses **Lock & pass**. Once everyone has joined, deal the roles.
+With one human, you join automatically and stay signed in across turns without a PIN.
+With multiple humans, click a seat’s player number to claim it with a disposable PIN.
+Choose **Lock & pass** before handing over the device. Once everyone has joined, deal the roles.
 
 **Speech** in the Mafia sidebar uses local Kokoro to read new public chat and game announcements.
 Choose voices for individual players and the narrator, adjust speed and volume, or skip playback.
@@ -29,7 +29,7 @@ and ties spare everyone. Town wins when all Mafia are out. Mafia win at parity.
 
 PINs help keep turns private among trusted players sharing a screen. Lock before handing
 over the device. Unstarted lobbies automatically restore their player names, role counts,
-agent settings and speech preferences on restart. Players join again with new PINs.
+agent settings and speech preferences on restart. In shared games, players join again with new PINs.
 PINs and chat stay in memory. Dealing roles or closing the tab removes the saved setup.
 Games in progress do not resume after quitting.
 

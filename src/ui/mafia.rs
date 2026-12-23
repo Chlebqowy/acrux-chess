@@ -235,6 +235,44 @@ impl Table {
             Self::role_count(villagers, "villager")
         )
     }
+    // Count the original human seats, including anyone eliminated. A shared
+    // device must never unlock automatically when only one human survives.
+    fn sole_human(&self) -> Option<usize> {
+        let mut humans = self
+            .players
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.seat == Seat::Human);
+        let (i, p) = humans.next()?;
+        (humans.next().is_none() && !p.dead).then_some(i)
+    }
+
+    fn sync_human(&mut self) {
+        if let Some(i) = self.sole_human().filter(|_| self.phase != Phase::Over) {
+            if self.seat != Some(i) {
+                self.lock();
+                self.selected = i;
+                self.seat = Some(i);
+            }
+        } else if let Some(i) = self.seat
+            && (self.phase == Phase::Over
+                || self.players[i].dead
+                || self.phase == Phase::Lobby && self.players[i].pin.is_empty())
+        {
+            self.lock();
+        }
+    }
+
+    fn ready_to_deal(&self) -> bool {
+        self.phase == Phase::Lobby
+            && self.valid()
+            && (self.sole_human().is_some()
+                || self
+                    .players
+                    .iter()
+                    .all(|p| p.seat != Seat::Human || !p.pin.is_empty()))
+    }
+
     pub(super) fn lock(&mut self) {
         self.session += 1;
         self.seat = None;
@@ -264,13 +302,7 @@ impl Table {
         }
     }
     fn start(&mut self) {
-        if self.phase != Phase::Lobby
-            || !self.valid()
-            || self
-                .players
-                .iter()
-                .any(|p| p.seat == Seat::Human && p.pin.is_empty())
-        {
+        if !self.ready_to_deal() {
             return;
         }
         let mut order: Vec<_> = (0..self.players.len()).collect();
@@ -297,6 +329,7 @@ impl Table {
         self.round = 1;
         self.phase = Phase::Night;
         self.lock();
+        self.sync_human();
     }
     fn channel(&self) -> Option<Role> {
         let role = self.players[self.seat?].role;
@@ -349,6 +382,7 @@ impl Table {
         let night = self.phase == Phase::Night;
         self.lock();
         self.commit_action(i, target);
+        self.sync_human();
         // A final human vote may already have advanced the phase.
         if self.phase != Phase::Over && night == (self.phase == Phase::Night) {
             self.request_agents(true);
@@ -425,6 +459,7 @@ impl Table {
             self.phase = Phase::Night;
             self.round += 1
         }
+        self.sync_human();
     }
     pub(super) fn show(
         &mut self,
@@ -433,6 +468,7 @@ impl Table {
         models: &crate::table::Table,
         speech: &mut Speech,
     ) {
+        self.sync_human();
         let over = self.phase == Phase::Over;
         super::side_panel("mafia-side", ui, |ui| {
             let title = match self.phase {
@@ -608,12 +644,21 @@ impl Table {
             ui.horizontal_wrapped(|ui| {
                 ui.heading(&self.players[i].name);
                 ui.strong(format!("{:?}", self.players[i].role));
-                if ui.button("Lock & pass").clicked() {
+                if self.sole_human().is_none() && ui.button("Lock & pass").clicked() {
                     self.lock()
                 }
             });
             if self.seat.is_none() {
                 return;
+            }
+            if self.sole_human().is_some() {
+                self.agent_controls(ui);
+                if !self.error.is_empty() {
+                    ui.colored_label(ui.visuals().warn_fg_color, &self.error);
+                }
+                if self.batch.is_some() {
+                    return;
+                }
             }
             for report in &self.players[i].reports {
                 ui.label(report);
@@ -642,7 +687,12 @@ impl Table {
                         return;
                     }
                 }
-                if ui.button("Skip & pass").clicked() {
+                let skip = if self.sole_human().is_some() {
+                    "Skip"
+                } else {
+                    "Skip & pass"
+                };
+                if ui.button(skip).clicked() {
                     self.submit(None);
                     ui.ctx().request_repaint();
                 }
@@ -710,7 +760,7 @@ impl Table {
         if let Some(i) = self.seat {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(format!("Writing as {}", self.players[i].name));
-                if ui.button("Lock & pass").clicked() {
+                if self.sole_human().is_none() && ui.button("Lock & pass").clicked() {
                     self.lock()
                 }
             });
@@ -751,12 +801,7 @@ impl Table {
                 return;
             }
         }
-        let ready = self.valid()
-            && self
-                .players
-                .iter()
-                .all(|p| p.seat != Seat::Human || !p.pin.is_empty());
-        if Self::primary(ui, "Deal roles & start", ready) {
+        if Self::primary(ui, "Deal roles & start", self.ready_to_deal()) {
             self.start();
             return;
         }
@@ -766,8 +811,13 @@ impl Table {
         if !self.error.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.error);
         }
-        ui.weak("Setup autosaves until the deal. Use a disposable PIN.");
+        ui.weak(if self.sole_human().is_some() {
+            "Setup autosaves until the deal. One human needs no PIN."
+        } else {
+            "Setup autosaves until the deal. Use a disposable PIN."
+        });
         self.roster(ui, available, models);
+        self.sync_human();
     }
     fn chat(&mut self, ui: &mut Ui) {
         let role = self.channel();
@@ -961,6 +1011,53 @@ mod tests {
         assert!(restored.seat.is_none() && restored.messages.is_empty());
         table.start();
         assert!(table.setup(&speech).is_none());
+    }
+
+    #[test]
+    fn solo_human_stays_joined_until_eliminated() {
+        let mut t = Table::default();
+        for p in &mut t.players {
+            p.seat = Seat::agent(BackendKind::Claude);
+        }
+        t.players[3].seat = Seat::Human;
+        t.sync_human();
+        assert_eq!(t.seat, Some(3));
+        t.start();
+        assert_eq!(t.phase, Phase::Night);
+        assert_eq!(t.seat, Some(3));
+        t.submit(None);
+        assert_eq!(t.seat, Some(3));
+        assert!(t.batch.is_some());
+        t.batch = None;
+        for i in [0, 1, 2, 4, 5, 6] {
+            t.commit_action(i, None);
+        }
+        assert_eq!(t.phase, Phase::Day);
+        assert_eq!(t.seat, Some(3));
+        t.submit(None);
+        for i in [0, 1, 2, 4, 5, 6] {
+            t.commit_action(i, Some(3));
+        }
+        assert!(t.players[3].dead);
+        assert_eq!(t.seat, None);
+    }
+
+    #[test]
+    fn adding_another_human_requires_pins_even_after_elimination() {
+        let mut t = Table::default();
+        for p in &mut t.players[1..] {
+            p.seat = Seat::agent(BackendKind::Claude);
+        }
+        t.sync_human();
+        assert!(t.ready_to_deal());
+        t.players[1].seat = Seat::Human;
+        t.sync_human();
+        assert_eq!(t.seat, None);
+        assert!(!t.ready_to_deal());
+        t.phase = Phase::Night;
+        t.players[1].dead = true;
+        t.sync_human();
+        assert_eq!(t.seat, None);
     }
 
     #[test]
