@@ -328,7 +328,11 @@ impl Quad {
         let (points, first, fate) = (game.score(side), game.winners().contains(&side), game.fall(side));
         let old = self.table.seat(side).clone();
         let mut seat = old.clone();
-        let busy = self.table.busy().filter(|(s, _)| *s == side).map(|(_, live)| live.to_owned());
+        let busy = self
+            .table
+            .busy()
+            .filter(|(s, _)| *s == side && (!self.table.talking() || self.table.showing_talk() || !self.table.human_to_move()))
+            .map(|(_, live)| live.to_owned());
         let edge = if turn || first { color(side) } else { Color32::TRANSPARENT };
         look::card().inner_margin(Margin::symmetric(9, 7)).stroke(Stroke::new(1.5, edge)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -348,9 +352,9 @@ impl Quad {
                             let Some(live) = &busy else { return };
                             ui.add(Spinner::new().size(12.0).color(WHITE));
                             let state = match &seat {
-                                _ if self.table.talking() => "Writing…",
+                                _ if self.table.showing_talk() => "Writing…",
                                 // A player isn't told what the engine thinks.
-                                Seat::Engine { .. } if !self.table.has_human() => live,
+                                Seat::Engine { .. } if !self.table.has_human() && !self.table.talking() => live,
                                 _ => "Thinking…",
                             };
                             ui.label(RichText::new(state).small().weak());

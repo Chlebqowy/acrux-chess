@@ -15,7 +15,7 @@ impl Quad {
         let (mut commentary, mut discussion) = self.table.conversation();
         ui.horizontal_wrapped(|ui| {
             look::chip(ui, &mut discussion, "Player discussion")
-                .on_hover_text("Players can talk to each other, openly or in private, and team up");
+                .on_hover_text("Players can talk to each other, openly or in private, even between turns, and team up");
             if !self.table.has_human() {
                 let choices = [(Commentary::All, "All moves"), (Commentary::Interesting, "Interesting only"), (Commentary::Off, "Off")];
                 let label = choices.iter().find(|(mode, _)| *mode == commentary).map_or("", |(_, name)| name);
@@ -64,9 +64,18 @@ impl Quad {
     fn entries(&self, ui: &mut Ui) {
         let shown = self.history.as_ref().map_or(usize::MAX, |h| h.ply);
         let mut any = false;
+        let mut explained = [None; 4];
         for line in self.table.log().iter().filter(|l| l.after <= shown && !l.text.is_empty() && self.table.visible(l)) {
             any = true;
-            self.entry(ui, line);
+            let move_comment = line.kind == Kind::Comment
+                && line.from.is_some_and(|from| {
+                    let first = explained[from as usize] != Some(line.after);
+                    if first {
+                        explained[from as usize] = Some(line.after);
+                    }
+                    first
+                });
+            self.entry(ui, line, move_comment);
         }
         if !any {
             let hint = if self.table.has_human() {
@@ -77,13 +86,13 @@ impl Quad {
             };
             ui.weak(hint);
         }
-        if let Some((side, _)) = self.table.busy().filter(|_| self.table.talking() && self.history.is_none()) {
+        if let Some((side, _)) = self.table.busy().filter(|_| self.table.showing_talk() && self.history.is_none()) {
             let seat = self.table.seat(side);
             bubble_of(ui, |ui| avatar(ui, seat, color(side), 28.0), side.name(), None, RichText::new("Writing…").weak());
         }
     }
 
-    fn entry(&self, ui: &mut Ui, line: &Line) {
+    fn entry(&self, ui: &mut Ui, line: &Line, move_comment: bool) {
         let names = |to: &[Side]| to.iter().map(|s| s.name()).collect::<Vec<_>>().join(" and ");
         let human = |side: Side| *self.table.seat(side) == Seat::Human;
         match (&line.kind, line.from) {
@@ -99,10 +108,11 @@ impl Quad {
                 let about = match kind {
                     Kind::Told(to) if to.is_empty() => "to all".to_owned(),
                     Kind::Told(to) => format!("to {}, private", names(to)),
-                    _ => {
+                    _ if move_comment => {
                         let played = line.after.checked_sub(1).and_then(|n| self.table.game().played().get(n));
                         played.filter(|p| p.by == from).map_or("comment".into(), |p| p.shown.clone())
                     }
+                    _ => "comment".into(),
                 };
                 let seat = self.table.seat(from);
                 bubble_of(ui, |ui| avatar(ui, seat, color(from), 28.0), from.name(), Some(&about), RichText::new(&line.text));
@@ -116,12 +126,12 @@ impl Quad {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let mut all = self.to.is_empty();
-            if look::chip(ui, &mut all, "All").on_hover_text("Everyone reads it before their next move").clicked() {
+            if look::chip(ui, &mut all, "All").on_hover_text("Open to everyone. Agents may answer at once").clicked() {
                 self.to.clear();
             }
             for side in Side::ALL.into_iter().filter(|s| self.table.hears(*s)) {
                 let mut on = self.to.contains(&side);
-                let chip = look::chip(ui, &mut on, side.name()).on_hover_text("In private: only those you pick learn of it. An agent answers at once");
+                let chip = look::chip(ui, &mut on, side.name()).on_hover_text("In private: only those you pick learn of it. Agents may answer at once");
                 if chip.changed() {
                     self.to.retain(|s| *s != side);
                     if on {

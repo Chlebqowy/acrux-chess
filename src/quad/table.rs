@@ -20,6 +20,10 @@ use std::time::Duration;
 
 /// How many answers an agent gets to find a legal move before the game stops for the user.
 const TRIES: u32 = 5;
+/// How many times one player may speak out of turn in a single burst (between moves or after a user message).
+const MAX_REPLIES_PER_SIDE: u8 = 2;
+/// How many out-of-turn replies in total may follow one move or user message.
+const MAX_REPLIES_PER_BURST: u8 = 6;
 /// The engine's name: a chariot drawn by four horses side by side.
 pub const ENGINE: &str = "Quadriga";
 /// How long the engine thinks unless told otherwise.
@@ -114,22 +118,44 @@ impl Line {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Job {
-    Move,
+    Move {
+        tries: u32,
+        /// The first comment, kept if that try's move was illegal.
+        said: String,
+        /// Recipients of messages sent on earlier illegal tries of this move, to notify once the move succeeds.
+        told: Vec<To>,
+    },
     /// Whoever speaks for the engine gets a word in before its move.
-    Consult,
+    Consult { visible: bool },
     /// An answer to a message, out of turn.
-    Reply,
+    Reply { visible: bool },
+}
+
+impl Job {
+    fn is_move(&self) -> bool {
+        matches!(self, Self::Move { .. })
+    }
+
+    fn visible(&self) -> bool {
+        match *self {
+            Self::Consult { visible } | Self::Reply { visible } => visible,
+            Self::Move { .. } => false,
+        }
+    }
+}
+
+struct Reply {
+    side: Side,
+    /// Whether the user may know this player is replying (false for AI-to-AI private talk in a human's game).
+    visible: bool,
 }
 
 struct Pending {
     id: u64,
     side: Side,
     job: Job,
-    tries: u32,
-    /// The first comment, kept if that try's move was illegal.
-    said: String,
     /// Ends the engine's thinking.
     stop: Option<Arc<AtomicBool>>,
 }
@@ -187,8 +213,12 @@ pub struct Table {
     trouble: Option<String>,
     log: Vec<Line>,
     talk: Talk,
-    /// Who still has to answer a message.
-    replies: VecDeque<Side>,
+    /// Who may still speak out of turn in response to recent messages.
+    replies: VecDeque<Reply>,
+    /// How many out-of-turn replies each side has taken in the current burst.
+    reply_counts: [u8; 4],
+    /// Total out-of-turn replies taken in the current burst.
+    burst_replies: u8,
     /// The turn before which the engine's speaker had its say.
     consulted: Option<usize>,
     /// The engines' last judgements, for their speakers.
@@ -226,6 +256,8 @@ impl Table {
             log: Vec::new(),
             talk: Talk::default(),
             replies: VecDeque::new(),
+            reply_counts: [0; 4],
+            burst_replies: 0,
             consulted: None,
             judged: [const { None }; 4],
             fallback: None,
@@ -297,7 +329,7 @@ impl Table {
         self.talk.voice = voice;
         self.changes += 1;
         let engine = |side: Side| matches!(self.seats[side as usize], Seat::Engine { .. });
-        if self.pending.as_ref().is_some_and(|p| engine(p.side) && p.job != Job::Move) {
+        if self.pending.as_ref().is_some_and(|p| engine(p.side) && !p.job.is_move()) {
             self.pending = None;
         }
         for side in Side::ALL.into_iter().filter(|s| engine(*s)) {
@@ -364,21 +396,35 @@ impl Table {
         self.writer() != Some(side) && (*self.seat(side) == Seat::Human || self.talker(side).is_some())
     }
 
-    /// The user writes to some players, or to everyone. Those addressed by name answer at once, or as soon as whoever
-    /// is thinking is done; the others read it before their next move.
+    /// The user writes to some players, or to everyone. Addressed players (and living agents on open messages) get a
+    /// chance to reply right away, or as soon as whoever is thinking is done; whoever is immediately to move reads an
+    /// open message on their turn.
     pub fn send(&mut self, to: To, text: &str) {
         let text = text.trim();
         if text.is_empty() {
             return;
         }
+        let from = self.writer();
+        let open = to.is_empty();
+        self.log.push(Line { from, after: self.game.played().len(), kind: Kind::Told(to.clone()), text: text.into(), ideas: Vec::new() });
+        self.reset_replies();
         let over = self.game.end().is_some();
-        let asked = Side::ALL.into_iter().filter(|s| to.contains(s) || to.is_empty() && over).filter(|s| self.hears(*s));
-        for side in asked.collect::<Vec<_>>() {
-            if self.talker(side).is_some() && !self.replies.contains(&side) {
-                self.replies.push_back(side);
+        let targets: Vec<Side> = if open {
+            let start = from.map_or(self.game.turn(), |s| s.after(1));
+            (0..4).map(|n| start.after(n)).filter(|s| Some(*s) != from && (over || self.game.position().alive(*s))).collect()
+        } else {
+            to
+        };
+        let immediate_turn = !over
+            && !self.paused
+            && !self.human_to_move()
+            && self.pending.is_none()
+            && !(self.stepping && !self.person_plays() && !self.step);
+        for side in targets {
+            if self.hears(side) && !(open && immediate_turn && side == self.game.turn()) {
+                self.queue_reply(side, true);
             }
         }
-        self.log.push(Line { from: self.writer(), after: self.game.played().len(), kind: Kind::Told(to), text: text.into(), ideas: Vec::new() });
         self.changes += 1;
     }
 
@@ -434,7 +480,12 @@ impl Table {
 
     /// Whether the awaited answer is a message rather than a move.
     pub fn talking(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.job != Job::Move)
+        self.pending.as_ref().is_some_and(|p| !p.job.is_move())
+    }
+
+    /// Whether the user may see a "Writing…" bubble for the awaited talk.
+    pub fn showing_talk(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.job.visible())
     }
 
     pub fn has_human(&self) -> bool {
@@ -454,6 +505,7 @@ impl Table {
     pub fn waiting(&self) -> bool {
         self.game.end().is_none()
             && self.pending.is_none()
+            && self.replies.is_empty()
             && self.trouble.is_none()
             && !self.human_to_move()
             && (self.paused || self.stepping && !self.person_plays() && !self.step)
@@ -524,7 +576,56 @@ impl Table {
         self.trouble = None;
         self.step = false;
         self.replies.clear();
+        self.reset_replies();
         self.consulted = None;
+    }
+
+    fn reset_replies(&mut self) {
+        self.reply_counts = [0; 4];
+        self.burst_replies = 0;
+    }
+
+    fn has_news(&self, side: Side) -> bool {
+        self.log[self.talk.read[side as usize]..].iter().any(|l| l.reaches(side) && l.from != Some(side))
+    }
+
+    /// Queues a player to speak out of turn, within the burst budget.
+    fn queue_reply(&mut self, side: Side, visible: bool) {
+        if self.talker(side).is_none() {
+            return;
+        }
+        if let Some(existing) = self.replies.iter_mut().find(|r| r.side == side) {
+            existing.visible |= visible;
+            return;
+        }
+        let queued = self.replies.len() as u8;
+        if self.reply_counts[side as usize] >= MAX_REPLIES_PER_SIDE
+            || self.burst_replies.saturating_add(queued) >= MAX_REPLIES_PER_BURST
+        {
+            return;
+        }
+        self.replies.push_back(Reply { side, visible });
+    }
+
+    /// Gives players whom `from` just messaged a chance to talk without a turn.
+    fn notify_recipients(&mut self, from: Side, to: &[Side]) {
+        if self.talk.silent {
+            return;
+        }
+        let over = self.game.end().is_some();
+        let visible = !self.has_human() || over || to.is_empty() || to.iter().any(|s| *self.seat(*s) == Seat::Human);
+        let skip_turn = !over && !self.paused && !self.human_to_move();
+        let targets: Vec<Side> = if to.is_empty() { (1..4).map(|n| from.after(n)).collect() } else { to.to_vec() };
+        for side in targets {
+            if side == from || (!over && !self.game.position().alive(side)) {
+                continue;
+            }
+            // Whoever is next to move reads the message on their turn right away.
+            if skip_turn && side == self.game.turn() {
+                continue;
+            }
+            self.queue_reply(side, visible);
+        }
     }
 
     pub fn play_human(&mut self, mv: &str) -> Result<(), String> {
@@ -532,6 +633,11 @@ impl Table {
             return Err("It isn't your move".into());
         }
         self.game.play(mv)?;
+        self.reset_replies();
+        let turn = self.game.turn();
+        if self.game.end().is_none() && !self.paused {
+            self.replies.retain(|r| r.side != turn);
+        }
         self.changes += 1;
         Ok(())
     }
@@ -571,16 +677,22 @@ impl Table {
         if self.pending.is_some() || self.trouble.is_some() {
             return;
         }
-        if let Some(side) = self.replies.pop_front() {
-            self.ask(side, Job::Reply, 1, String::new(), None);
-        } else if self.game.end().is_none() && !self.human_to_move() && !self.waiting() && !self.hold {
+        while let Some(reply) = self.replies.pop_front() {
+            if self.has_news(reply.side) {
+                self.reply_counts[reply.side as usize] = self.reply_counts[reply.side as usize].saturating_add(1);
+                self.burst_replies = self.burst_replies.saturating_add(1);
+                self.ask(reply.side, Job::Reply { visible: reply.visible }, None);
+                return;
+            }
+        }
+        if self.game.end().is_none() && !self.human_to_move() && !self.waiting() && !self.hold {
             let side = self.game.turn();
             if self.consulted != Some(self.game.played().len()) && self.wants_a_word(side) {
                 self.consulted = Some(self.game.played().len());
-                self.ask(side, Job::Consult, 1, String::new(), None);
+                self.ask(side, Job::Consult { visible: !self.has_human() }, None);
             } else {
                 self.step = false;
-                self.ask(side, Job::Move, 1, String::new(), None);
+                self.ask(side, Job::Move { tries: 1, said: String::new(), told: Vec::new() }, None);
             }
         }
     }
@@ -592,16 +704,16 @@ impl Table {
         }
         let round = rounds(&self.game).len();
         let (commentary, discussion) = self.conversation();
-        let news = self.log[self.talk.read[side as usize]..].iter().any(|l| l.reaches(side) && l.from != Some(side));
-        news || discussion && round % 4 == 1 || commentary == Commentary::All && !self.has_human()
+        self.has_news(side) || discussion && round % 4 == 1 || commentary == Commentary::All && !self.has_human()
     }
 
-    fn ask(&mut self, side: Side, job: Job, tries: u32, said: String, refused: Option<&str>) {
+    fn ask(&mut self, side: Side, job: Job, refused: Option<&str>) {
         let id = self.next_id;
         self.next_id += 1;
         self.live.clear();
-        let mut pending = Pending { id, side, job, tries, said, stop: None };
-        if job == Job::Move && matches!(self.seat(side), Seat::Engine { .. }) {
+        let is_move = job.is_move();
+        let mut pending = Pending { id, side, job, stop: None };
+        if is_move && matches!(self.seat(side), Seat::Engine { .. }) {
             let stop = Arc::new(AtomicBool::new(false));
             pending.stop = Some(Arc::clone(&stop));
             self.pending = Some(pending);
@@ -611,6 +723,7 @@ impl Table {
         let Some(talker) = self.talker(side) else { return };
         let engine = matches!(self.seat(side), Seat::Engine { .. });
         let read = self.talk.read[side as usize];
+        let from_host = self.log[read..].iter().any(|l| l.reaches(side) && l.from.is_none());
         let known = self.log.iter().enumerate().filter(|(_, l)| l.known_to(side));
         // What it said itself since is nothing new to it.
         let (new, mut heard): (Vec<_>, Vec<_>) = known.partition(|(n, l)| *n >= read && l.from != Some(side));
@@ -633,11 +746,11 @@ impl Table {
         let ask = Ask {
             id,
             briefing: prompt::briefing(&scene, engine),
-            prompt: match (job, refused) {
-                (Job::Reply, _) => prompt::reply_request(&scene, engine.then_some(ally)),
-                (Job::Consult, _) => prompt::consult(&scene, ally, self.judged[side as usize].as_deref()),
-                (Job::Move, Some(why)) => prompt::rejection(&scene, why),
-                (Job::Move, None) => prompt::move_request(&scene),
+            prompt: match (&pending.job, refused) {
+                (Job::Reply { .. }, _) => prompt::reply_request(&scene, engine.then_some(ally), from_host),
+                (Job::Consult { .. }, _) => prompt::consult(&scene, ally, self.judged[side as usize].as_deref()),
+                (Job::Move { .. }, Some(why)) => prompt::rejection(&scene, why),
+                (Job::Move { .. }, None) => prompt::move_request(&scene),
             },
             // Only engines for two players look at it.
             game: crate::game::Game::default(),
@@ -652,7 +765,7 @@ impl Table {
         } else {
             *worker = None;
             // An engine can do without its speaker.
-            if job == Job::Move {
+            if is_move {
                 self.trouble = Some(format!("{} stopped", side.name()));
             } else {
                 self.note(side, "Its agent stopped".into());
@@ -682,7 +795,7 @@ impl Table {
     }
 
     fn hear(&mut self, say: Say) {
-        let Some((side, job)) = self.pending.as_ref().map(|p| (p.side, p.job)) else { return };
+        let Some((side, is_move)) = self.pending.as_ref().map(|p| (p.side, p.job.is_move())) else { return };
         match say {
             Say::Text(chunk) => self.live.push_str(&chunk),
             Say::Eval(eval) => {
@@ -694,7 +807,7 @@ impl Table {
             Say::Failed(why) => {
                 self.pending = None;
                 self.live.clear();
-                if job == Job::Move {
+                if is_move {
                     self.trouble = Some(format!("{}: {why}", self.seat(side).name()));
                 } else {
                     // The game goes on without its words.
@@ -707,17 +820,22 @@ impl Table {
 
     fn answer(&mut self, text: &str) {
         let Some(mut pending) = self.pending.take() else { return };
-        let (side, job, tries) = (pending.side, pending.job, pending.tries);
+        let side = pending.side;
         self.live.clear();
-        let mut said = std::mem::take(&mut pending.said);
+        let is_reply = matches!(pending.job, Job::Reply { .. });
+        let (tries, mut said, mut pending_told) = match &mut pending.job {
+            Job::Move { tries, said, told } => (Some(*tries), std::mem::take(said), std::mem::take(told)),
+            Job::Consult { .. } | Job::Reply { .. } => (None, String::new(), Vec::new()),
+        };
         let engine = matches!(self.seat(side), Seat::Engine { .. });
         let mut ideas = Vec::new();
-        let mv = if engine && job == Job::Move {
+        let mv = if engine && tries.is_some() {
             Some(text.to_owned())
         } else {
             let answer = read_answer(text, side);
-            if !self.talk.silent || job == Job::Reply {
+            if !self.talk.silent || is_reply {
                 for (to, text) in answer.told {
+                    pending_told.push(to.clone());
                     self.say(side, Kind::Told(to), text);
                 }
             }
@@ -731,15 +849,18 @@ impl Table {
             ideas = answer.ideas;
             answer.mv
         };
-        if job != Job::Move {
-            if job == Job::Reply && !self.has_human() {
-                // To the user, who asked from outside.
+        let Some(tries) = tries else {
+            if is_reply && self.game.end().is_some() && !self.has_human() {
+                // Post-game open remark to the host and everyone.
                 self.say(side, Kind::Told(Vec::new()), said);
             } else {
                 self.say(side, Kind::Comment, said);
             }
+            for to in pending_told {
+                self.notify_recipients(side, &to);
+            }
             return;
-        }
+        };
         let result = match mv {
             Some(mv) if self.checked() => self.game.play(&mv),
             Some(mv) => self.game.play_unchecked(&mv),
@@ -752,6 +873,14 @@ impl Table {
                 if !said.is_empty() || !ideas.is_empty() {
                     self.log.push(Line { from: Some(side), after: self.game.played().len(), kind: Kind::Comment, text: said, ideas });
                 }
+                self.reset_replies();
+                let turn = self.game.turn();
+                if self.game.end().is_none() && !self.paused {
+                    self.replies.retain(|r| r.side != turn);
+                }
+                for to in pending_told {
+                    self.notify_recipients(side, &to);
+                }
                 self.changes += 1;
             }
             Err(why) => {
@@ -759,7 +888,7 @@ impl Table {
                 if tries >= TRIES {
                     self.trouble = Some(format!("{} didn't give a legal move in {tries} tries", self.seat(side).name()));
                 } else {
-                    self.ask(side, Job::Move, tries + 1, said, Some(&why));
+                    self.ask(side, Job::Move { tries: tries + 1, said, told: pending_told }, Some(&why));
                 }
             }
         }
@@ -1073,9 +1202,13 @@ mod tests {
         assert_eq!((t.writer(), t.hears(Side::Red), t.hears(Side::Blue)), (Some(Side::Red), false, true));
         t.send(vec![Side::Yellow], " Together against Blue? ");
         t.tick();
-        assert!(t.talking() && t.busy().unwrap().0 == Side::Yellow && t.human_to_move());
+        assert!(t.talking() && t.showing_talk() && t.busy().unwrap().0 == Side::Yellow && t.human_to_move());
         answer(&mut t, "Red is naive.\nTO RED: Deal.\nTO GREEN: Red wants to team up, stay ready");
-        assert!(t.busy().is_none());
+        // Green gets a chance to react out of turn to Yellow's private message, without leaking it to Red.
+        assert_eq!((t.busy().map(|(s, _)| s), t.talking(), t.showing_talk()), (Some(Side::Green), true, false));
+        let before_pass = t.log().len();
+        answer(&mut t, "PASS");
+        assert!(t.busy().is_none() && t.log().len() == before_pass);
         let seen: Vec<_> = t.log().iter().filter(|l| t.visible(l)).map(|l| l.text.as_str()).collect();
         assert_eq!(seen, ["Together against Blue?", "Deal."]);
         // Each hears only what is meant for it.
@@ -1083,14 +1216,110 @@ mod tests {
         assert!(heard(Side::Blue).is_empty());
         assert_eq!(heard(Side::Green), ["Yellow, to you alone: Red wants to team up, stay ready"]);
         assert_eq!(heard(Side::Yellow)[..2], ["Red, to you alone: Together against Blue?", "You, to Red: Deal."]);
-        // An open message waits for everyone's turn.
+        // An open message gives every living agent a chance to respond, or stay quiet.
         t.send(Vec::new(), "Good luck");
         t.tick();
-        assert!(t.busy().is_none() && heard_all(&t, "Good luck"));
+        assert!(heard_all(&t, "Good luck"));
+        for side in [Side::Blue, Side::Yellow, Side::Green] {
+            assert_eq!((t.busy().map(|(s, _)| s), t.showing_talk()), (Some(side), true));
+            answer(&mut t, "PASS");
+        }
+        assert!(t.busy().is_none());
     }
 
     fn heard_all(t: &Table, text: &str) -> bool {
         Side::ALL.into_iter().all(|s| t.log().iter().any(|l| l.reaches(s) && l.text == text))
+    }
+
+    #[test]
+    fn agents_talk_without_a_turn_can_pass_or_contact_others_and_keep_explaining_moves() {
+        let mut t = table();
+        t.seats = std::array::from_fn(|_| claude());
+        t.workers = std::array::from_fn(|_| Some(Worker::mute(&t.rt)));
+        t.set_stepping(true);
+        t.advance();
+        t.tick();
+        // Red moves, explains its move, and writes privately to Yellow (not Blue, who moves next).
+        assert_eq!((t.busy().map(|(s, _)| s), t.talking()), (Some(Side::Red), false));
+        answer(&mut t, "I claim the center with d4.\nTO YELLOW: Let's pressure Green.\nMOVE: d2d4");
+        assert_eq!(t.game().turn(), Side::Blue);
+        // Yellow wakes up out of turn before Blue moves, and contacts Green as well as replying to Red.
+        assert_eq!((t.busy().map(|(s, _)| s), t.talking(), t.showing_talk()), (Some(Side::Yellow), true, true));
+        answer(&mut t, "Red may be bluffing.\nTO RED: Deal.\nTO GREEN: Red is targeting you.");
+        // Yellow's spectator aside stays a Comment (never broadcast to all players).
+        assert!(t.log().iter().any(|l| l.from == Some(Side::Yellow) && l.kind == Kind::Comment && l.text == "Red may be bluffing."));
+        assert!(!t.log().iter().any(|l| l.text == "Red may be bluffing." && matches!(l.kind, Kind::Told(_))));
+        // Red chooses not to respond (PASS logs nothing).
+        assert_eq!(t.busy().map(|(s, _)| s), Some(Side::Red));
+        let count = t.log().len();
+        answer(&mut t, "PASS");
+        assert_eq!(t.log().len(), count);
+        // Green gets a chance to react to Yellow, warns Blue (next to move) and replies to Yellow.
+        assert_eq!(t.busy().map(|(s, _)| s), Some(Side::Green));
+        answer(&mut t, "TO BLUE: Red and Yellow are plotting!\nTO YELLOW: Thanks for the warning.");
+        // Blue is next to move, so Blue is NOT asked out of turn; Yellow gets its second reply and passes.
+        assert_eq!(t.busy().map(|(s, _)| s), Some(Side::Yellow));
+        answer(&mut t, "PASS");
+        // Now the table waits for the user to step to Blue's move, which reads Green's warning and explains its own move.
+        assert!(t.waiting());
+        t.advance();
+        t.tick();
+        assert_eq!((t.busy().map(|(s, _)| s), t.talking()), (Some(Side::Blue), false));
+        answer(&mut t, "I push c7 to contest the center while watching Red.\nMOVE: b7c7");
+        assert!(t.log().iter().any(|l| l.from == Some(Side::Red) && l.kind == Kind::Comment && l.text == "I claim the center with d4."));
+        assert!(t.log().iter().any(|l| l.from == Some(Side::Blue) && l.kind == Kind::Comment && l.text.contains("contest the center")));
+    }
+
+    #[test]
+    fn out_of_turn_chatter_is_bounded_and_respects_discussion_setting() {
+        let mut t = table();
+        t.seats = std::array::from_fn(|_| claude());
+        t.workers = std::array::from_fn(|_| Some(Worker::mute(&t.rt)));
+        t.set_stepping(true);
+        t.advance();
+        t.tick();
+        answer(&mut t, "Opening.\nTO YELLOW: Ping.\nMOVE: d2d4");
+        // Yellow and Red bounce messages back and forth; each is capped at MAX_REPLIES_PER_SIDE.
+        let mut replies = 0;
+        while let Some((side, _)) = t.busy() {
+            assert!(t.talking());
+            let target = if side == Side::Yellow { "RED" } else { "YELLOW" };
+            answer(&mut t, &format!("TO {target}: Pong {replies}"));
+            replies += 1;
+            assert!(replies <= MAX_REPLIES_PER_BURST as usize);
+        }
+        assert_eq!(replies, (MAX_REPLIES_PER_SIDE * 2) as usize);
+        assert!(t.waiting());
+        // With player discussion off, agent TO lines are ignored and never trigger out-of-turn replies.
+        t.set_conversation(Commentary::All, false);
+        t.advance();
+        t.tick();
+        answer(&mut t, "Quiet move.\nTO GREEN: Secret?\nMOVE: b7c7");
+        assert!(t.busy().is_none() && t.waiting());
+        assert!(!t.log().iter().any(|l| l.text == "Secret?"));
+    }
+
+    #[test]
+    fn illegal_move_retry_notifies_recipients_after_legal_move_and_skips_eliminated_sides() {
+        let mut t = table();
+        t.seats = std::array::from_fn(|_| claude());
+        t.workers = std::array::from_fn(|_| Some(Worker::mute(&t.rt)));
+        // Eliminate Green first so TO ALL won't wake an eliminated player.
+        for mv in ["h2h3", "b7c7", "g13g12", "resign"] {
+            t.game.play(mv).unwrap();
+        }
+        t.set_stepping(true);
+        t.advance();
+        t.tick();
+        // Red tries an illegal move while addressing ALL; no reply runs until Red's move succeeds.
+        answer(&mut t, "Opening the center.\nTO ALL: Watch Blue!\nMOVE: d2d5");
+        assert_eq!((t.busy().map(|(s, _)| s), t.talking()), (Some(Side::Red), false));
+        answer(&mut t, "Sorry.\nMOVE: d2d4");
+        // Yellow wakes up (Blue is next to move, Green is out), and Red's explanation was kept.
+        assert_eq!((t.busy().map(|(s, _)| s), t.talking()), (Some(Side::Yellow), true));
+        answer(&mut t, "PASS");
+        assert!(t.waiting());
+        assert!(t.log().iter().any(|l| l.from == Some(Side::Red) && l.kind == Kind::Comment && l.text == "Opening the center."));
     }
 
     #[test]
@@ -1106,9 +1335,14 @@ mod tests {
         assert!(t.log().iter().all(|l| !l.text.to_lowercase().contains("ally:")));
         assert!(!t.wants_a_word(Side::Blue), "it has read everything");
         t.play_human("h2h3").unwrap();
-        // It breaks its word later, and remains the ally's only secret.
+        // Red's open claim lets Yellow and Green react out of turn before Blue's consultation.
         t.send(Vec::new(), "Blue is with me!");
         t.tick();
+        for side in [Side::Yellow, Side::Green] {
+            assert_eq!((t.busy().unwrap().0, t.talking()), (side, true));
+            answer(&mut t, "PASS");
+        }
+        // Blue breaks its word on its turn, and remains the ally's only secret.
         assert_eq!((t.busy().unwrap().0, t.talking()), (Side::Blue, true));
         answer(&mut t, "ALLY: none");
         assert_eq!(t.ally(Side::Blue), None);
