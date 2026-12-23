@@ -36,8 +36,10 @@ learn whether someone belongs to the Mafia. Each special role has its own member
 chat. Everyone takes a turn, including villagers who choose **Skip & pass**.
 Press **S** to skip or type the number on a target button to vote or use a night action.
 With 10 or more seats use two digits (for example **03**). Shortcuts pause while typing in chat.
-During the day, discuss in town chat and vote to eliminate a player. The most votes win
-and ties spare everyone. Town wins when all Mafia are out. Mafia win at parity.
+During the day, discuss in town chat and vote to eliminate a player. Once everyone has acted,
+town chat shows each target’s total, who voted for them and who skipped. Night actions stay
+private. The player with the most votes is eliminated. A tie spares everyone.
+Town wins when all Mafia are out. Mafia win at parity.
 
 Mafia autosaves locally. Before the deal, restarting restores the lobby settings and
 players join again with new PINs. After the deal, restarting restores the round, roles,

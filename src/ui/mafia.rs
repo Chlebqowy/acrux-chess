@@ -486,6 +486,38 @@ impl Table {
             self.resolve()
         }
     }
+    fn publish_votes(&mut self, votes: &[usize]) {
+        let mut totals: Vec<_> = votes
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, count)| count > 0)
+            .collect();
+        totals.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+        let voters = |target| {
+            self.players
+                .iter()
+                .filter(|p| !p.dead && p.target == target)
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = vec![format!("Day {} · Votes", self.round)];
+        for (i, count) in totals {
+            lines.push(format!(
+                "{} ({count}) ← {}",
+                self.players[i].name,
+                voters(Some(i))
+            ));
+        }
+        let skipped = voters(None);
+        if !skipped.is_empty() {
+            lines.push(format!("Skipped · {skipped}"));
+        }
+        // Keep the full tally in town history without reading every name aloud.
+        self.messages.push((None, lines.join("\n")));
+    }
+
     fn resolve(&mut self) {
         let night = self.phase == Phase::Night;
         let mut votes = vec![0; self.players.len()];
@@ -508,6 +540,10 @@ impl Table {
                 );
                 self.players[i].reports.push(report);
             }
+        }
+        // Include the eliminated player's ballot, but never disclose night actions.
+        if !night {
+            self.publish_votes(&votes);
         }
         let max = *votes.iter().max().unwrap();
         let mut top = (0..votes.len()).filter(|&j| votes[j] == max);
@@ -1353,6 +1389,33 @@ mod tests {
         t.unlock();
         assert_eq!(t.seat, None);
     }
+    #[test]
+    fn town_sees_only_complete_daytime_ballots() {
+        let mut t = Table::default();
+        t.resize(6);
+        t.players[0].role = Mafia;
+        t.players[5].dead = true;
+        t.round = 2;
+        t.phase = Phase::Night;
+        for i in 0..5 {
+            t.commit_action(i, None);
+        }
+        assert_eq!(t.messages.len(), 1);
+        assert_eq!(t.phase, Phase::Day);
+        for (i, target) in [Some(1), Some(0), Some(1), Some(0)].into_iter().enumerate() {
+            t.commit_action(i, target);
+            assert_eq!(t.messages.len(), 1);
+        }
+        t.commit_action(4, None);
+        assert_eq!(t.messages[1].0, None);
+        assert_eq!(
+            t.messages[1].1,
+            "Day 2 · Votes\nPlayer 1 (2) ← Player 2, Player 4\nPlayer 2 (2) ← Player 1, Player 3\nSkipped · Player 5"
+        );
+        assert_eq!(t.messages[2].1, "Day 2 · No elimination.");
+        assert_eq!(t.pending_speech, [(0, 0), (2, 0)]);
+    }
+
     #[test]
     fn protection_investigation_and_vote() {
         let mut t = Table::default();
