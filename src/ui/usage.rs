@@ -8,12 +8,15 @@ use egui::{Align, Button, Color32, Layout, Rect, RichText, Sense, Ui, vec2};
 
 impl ChessApp {
     pub(super) fn watch_usage(&mut self) {
-        let agents = self.table.agents();
+        let agents = self.quad.as_ref().map_or_else(|| self.table.agents(), |q| q.table.agents());
         if !agents.is_empty() {
-            self.table.watch_usage();
+            match &mut self.quad {
+                Some(quad) => quad.table.watch_usage(),
+                None => self.table.watch_usage(),
+            }
         }
         self.notices.clear();
-        if let Some(usage) = self.table.usage() {
+        if let Some(usage) = self.quad.as_ref().map_or_else(|| self.table.usage(), |q| q.table.usage()) {
             for kind in agents {
                 let view = usage.view(kind);
                 self.notices.extend(view.notice.map(|n| (n, view.fraction.unwrap_or(1.0) as f32)));

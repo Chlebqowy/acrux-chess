@@ -15,6 +15,8 @@ const BIGGEST: u64 = 8 << 20;
 pub(super) enum Filed {
     Opened(Box<Record>),
     Position(String),
+    /// A saved game for four.
+    Quad(String),
     Pieces(Library),
     Failed(String),
 }
@@ -86,8 +88,11 @@ impl ChessApp {
             self.files.open(ui.ctx(), dialog, "The position", |text| Ok(Filed::Position(text.to_owned())));
             ui.close();
         }
+        // They have no place on the board for four.
+        let two = self.quad.is_none();
+        const NONE: &str = "Four-player chess has no fairy pieces or set-ups";
         let some = !self.workshop.library.setups.is_empty();
-        ui.add_enabled_ui(some, |ui| {
+        ui.add_enabled_ui(some && two, |ui| {
             ui.menu_button("Start from set-up", |ui| {
                 let clicked = self.workshop.library.setups.iter().find(|s| ui.button(&s.name).clicked()).map(|s| s.fen.clone());
                 if let Some(fen) = clicked {
@@ -96,12 +101,18 @@ impl ChessApp {
                 }
             });
         });
-        if ui.button("Load fairy pieces…").on_hover_text("Adds the pieces and set-ups in a file to yours").clicked() {
+        let load = ui.add_enabled(two, Button::new("Load fairy pieces…")).on_disabled_hover_text(NONE);
+        if load.on_hover_text("Adds the pieces and set-ups in a file to yours").clicked() {
             let dialog = rfd::FileDialog::new().set_title("Load fairy pieces").add_filter("Fairy pieces", &["json"]);
             self.files.open(ui.ctx(), dialog, "The pieces", |text| Library::read(text).map(Filed::Pieces));
             ui.close();
         }
-        self.open_game_button(ui);
+        if two {
+            self.open_game_button(ui);
+        } else {
+            let open = ui.add_enabled(false, Button::new("Open game…"));
+            open.on_disabled_hover_text("This one is for two-player games. Four-player ones open from the \"Game\" menu on the right");
+        }
         ui.separator();
         let position = self.shown_position();
         let save = ui.add_enabled(position.is_ok(), Button::new("Save position…"));
@@ -115,9 +126,9 @@ impl ChessApp {
             ui.close();
         }
         let library = &self.workshop.library;
-        let save = ui.add_enabled(!library.pieces.is_empty(), Button::new("Save fairy pieces…"));
+        let save = ui.add_enabled(two && !library.pieces.is_empty(), Button::new("Save fairy pieces…"));
         let save = save.on_hover_text("All your pieces and set-ups in one file, without pictures of your own");
-        if save.on_disabled_hover_text("You have no pieces yet").clicked() {
+        if save.on_disabled_hover_text(if two { "You have no pieces yet" } else { NONE }).clicked() {
             let dialog = rfd::FileDialog::new().set_title("Save fairy pieces").add_filter("Fairy pieces", &["json"]);
             self.files.save(ui.ctx(), dialog.set_file_name("fairy pieces.json"), "The pieces", "json", library.write());
             ui.close();
@@ -132,6 +143,9 @@ impl ChessApp {
         }
         if let Some(review) = self.review.as_ref().filter(|_| self.reviewing) {
             return Ok(review.positions[review.ply].clone());
+        }
+        if self.quad.is_some() {
+            return Err("A FEN file has no room for four players".into());
         }
         self.workshop.drafted().unwrap_or_else(|| Ok(self.table.game.clone()))
     }
@@ -148,6 +162,7 @@ impl ChessApp {
             match filed {
                 Filed::Opened(record) => self.replay(*record),
                 Filed::Position(text) => self.request_start(read_position(&text, &self.workshop.library.pieces)),
+                Filed::Quad(text) => self.start_quad = Some(super::quad::Start::Saved(text)),
                 Filed::Pieces(library) => self.take_pieces(library),
                 Filed::Failed(why) => self.message = Some(why),
             }
@@ -168,7 +183,7 @@ impl ChessApp {
 
     /// Whether something else is shown in place of the game and its messages.
     pub(super) fn is_covered(&self) -> bool {
-        self.replayed.is_some() || self.reviewing || self.workshop.open
+        self.replayed.is_some() || self.reviewing || self.workshop.open || self.quad.is_some()
     }
 
     fn uncover(&mut self) {
@@ -184,7 +199,7 @@ impl ChessApp {
 
     /// Whether another start would lose nothing.
     pub(super) fn is_fresh(&self) -> bool {
-        self.table.game.moves().is_empty() && self.table.game.outcome().is_none() && self.table.log().is_empty()
+        self.quad.is_none() && self.table.game.moves().is_empty() && self.table.game.outcome().is_none() && self.table.log().is_empty()
     }
 
     pub(super) fn start_from(&mut self, game: Game) {

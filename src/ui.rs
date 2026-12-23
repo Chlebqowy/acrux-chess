@@ -22,6 +22,7 @@ mod install;
 pub mod look;
 mod motion;
 mod note;
+mod quad;
 mod replay;
 mod review;
 mod seats;
@@ -56,6 +57,10 @@ pub struct ChessApp {
     files: files::Files,
     /// Chosen in the "File" menu to start from; [`Games`] finds the tab for it.
     start: Option<Game>,
+    /// The game for four, if this tab has one instead.
+    quad: Option<quad::Quad>,
+    /// Asked for in the "File" menu; [`Games`] finds the tab for it too.
+    start_quad: Option<quad::Start>,
     replayed: Option<crate::pgn::Record>,
     /// What is replayed is the game on the board.
     history: bool,
@@ -141,6 +146,8 @@ impl ChessApp {
             review: None,
             files: files::Files::default(),
             start: None,
+            quad: None,
+            start_quad: None,
             replayed: None,
             history: false,
             playing: None,
@@ -509,6 +516,12 @@ impl ChessApp {
 
         if self.workshop.open {
             self.show_workshop(ui);
+            return;
+        }
+
+        if let Some(mut quad) = self.quad.take() {
+            quad.show(ui, self);
+            self.quad = Some(quad);
             return;
         }
 

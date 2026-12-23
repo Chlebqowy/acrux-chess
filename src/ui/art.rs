@@ -44,9 +44,9 @@ const DISCS: usize = 9;
 /// The one that stands on a rook's tower.
 pub(super) const KNOOK: usize = 8;
 
-static PLAYERS: [&[u8]; 8] = set!(
+static PLAYERS: [&[u8]; 9] = set!(
     "players/person.svg" "players/stockfish.png" "players/engine.svg" "players/claude.svg" "players/codex.svg"
-    "players/gemini.svg" "players/kimi.svg" "players/local.svg"
+    "players/gemini.svg" "players/kimi.svg" "players/local.svg" "players/quadriga.png"
 );
 
 /// Simpler than the board's pieces, whose thick outline and shading would blur at this size.
@@ -84,7 +84,7 @@ fn load(ctx: &Context) -> Set {
     Arc::new(textures.collect())
 }
 
-/// Stockfish's logo only exists in pixels, the rest is SVG.
+/// Stockfish's logo and Quadriga's horses only exist in pixels, the rest is SVG.
 fn bundled(art: &[u8]) -> ColorImage {
     if art.starts_with(b"\x89PNG") {
         return raster(art, SIZE).unwrap_or_else(|_| ColorImage::filled([SIZE as usize; 2], Color32::TRANSPARENT));
@@ -278,7 +278,21 @@ pub(super) fn paint_player(painter: &Painter, rect: Rect, seat: &Seat) {
     paint(painter, rect, PIECES.len() + player(seat));
 }
 
+/// The engine for four players.
+pub(super) fn paint_engine(painter: &Painter, rect: Rect) {
+    paint(painter, rect, PIECES.len() + PLAYERS.len() - 1);
+}
+
+/// A white piece in another colour.
+pub(super) fn paint_tinted(painter: &Painter, rect: Rect, piece: Piece, tint: Color32) {
+    paint_as(painter, rect.shrink(rect.width() * 0.03), figure(piece, &[]).min(5), tint);
+}
+
 fn paint(painter: &Painter, rect: Rect, art: usize) {
+    paint_as(painter, rect, art, Color32::WHITE);
+}
+
+fn paint_as(painter: &Painter, rect: Rect, art: usize, tint: Color32) {
     let id = Id::unique("chess-art");
     let ctx = painter.ctx();
     let set = ctx.data(|d| d.get_temp::<Set>(id)).unwrap_or_else(|| {
@@ -287,7 +301,7 @@ fn paint(painter: &Painter, rect: Rect, art: usize) {
         set
     });
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    painter.image(set[art].id(), rect, whole, Color32::WHITE);
+    painter.image(set[art].id(), rect, whole, tint);
 }
 
 #[cfg(test)]

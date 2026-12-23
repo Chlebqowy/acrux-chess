@@ -16,14 +16,14 @@ use egui::{
 
 pub(super) const LIGHT: Color32 = Color32::from_rgb(0xb9, 0xc5, 0xd8);
 pub(super) const DARK: Color32 = Color32::from_rgb(0x6e, 0x83, 0xaa);
-const LAST: Color32 = Color32::from_rgba_premultiplied(0x76, 0x6c, 0x38, 0x80);
-const PICKED: Color32 = Color32::from_rgba_premultiplied(0x16, 0x60, 0x40, 0x80);
-const DOT: Color32 = Color32::from_rgba_premultiplied(0x08, 0x28, 0x1a, 0x70);
+pub(super) const LAST: Color32 = Color32::from_rgba_premultiplied(0x76, 0x6c, 0x38, 0x80);
+pub(super) const PICKED: Color32 = Color32::from_rgba_premultiplied(0x16, 0x60, 0x40, 0x80);
+pub(super) const DOT: Color32 = Color32::from_rgba_premultiplied(0x08, 0x28, 0x1a, 0x70);
 /// Arrows drawn by hand.
-const MARK: Color32 = Color32::from_rgb(0xf2, 0xa6, 0x3c);
+pub(super) const MARK: Color32 = Color32::from_rgb(0xf2, 0xa6, 0x3c);
 /// The mid tone of the black pieces.
 const DARK_IDEA: Color32 = Color32::from_rgb(0x3d, 0x41, 0x49);
-const CHECK: Color32 = Color32::from_rgba_premultiplied(0xa8, 0x3c, 0x3c, 0xb8);
+pub(super) const CHECK: Color32 = Color32::from_rgba_premultiplied(0xa8, 0x3c, 0x3c, 0xb8);
 
 /// How a knight's arrow gets to its square.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -46,7 +46,7 @@ impl Knight {
     }
 
     /// The points an arrow goes through. Only a knight's turns.
-    fn way(self, from: Pos2, to: Pos2, cell: f32) -> Vec<Pos2> {
+    pub(super) fn way(self, from: Pos2, to: Pos2, cell: f32) -> Vec<Pos2> {
         let steps = ((to - from) / cell).round().abs();
         let upright = match (steps.x as i32, steps.y as i32) {
             (1, 2) => true,

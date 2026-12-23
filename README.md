@@ -26,6 +26,26 @@ Right-drag draws an arrow and right-click circles a square, middle-click highlig
 "Arrows" sets how a knight's arrow goes: 2 squares then 1, 1 then 2, or straight. With
 "Snap to legal moves", an arrow drawn from a piece ends on the nearest square it can go to. The app remembers both.
 
+**Four players.** "+ New tab" > "Four players" opens a board of 14 by 14 without its corners, everyone against everyone, for
+people, agents and the engine in any mix. The rules are close to chess.com's free-for-all, and the most points win: pawn 1, knight 3, bishop and
+rook 5, queen 9, king or checkmate 20, a stalemated player gets 20. Pawns queen on their eighth rank, and that queen is worth 1.
+Whoever is out leaves grey pieces behind. Resigning when more than a king ahead of the last opponent claims the win. Fixed teams and kings that walk
+on after resigning aren't included. There are no fairy pieces here, so their menu items are switched off.
+
+* **Table talk** has the left sidebar. Players write to everyone or, in private, to one or two others, and may team up, bluff and break their word.
+  Nothing announces or enforces an alliance, and alliances can conflict. If you play, you see open messages and those to you, but the others' private ones
+  and their comments only when the game is over. Spectators see everything at once. An agent you write to by name answers at once.
+* **Memory.** An agent keeps one session for the whole game. Each request also repeats its last 40 messages and comments, which are saved with the game.
+* **Quadriga** is the app's own engine for four: a paranoid alpha-beta search on all but two processor threads, judging with the neural network of
+  [Tetrarch](https://github.com/IchNukeDichWeg/Tetrarch) (MIT, see `assets/quad`). It thinks for 15 s a move unless you change that. Engines for two players can't play here.
+* **An agent speaks for each engine** ("Voice"), in a session of its own: it negotiates and secretly picks whom the engine sides with. The search then
+  treats that player as a partner. It is asked when someone wrote to it, otherwise every fourth round, or at every move if all moves are commented. This uses your plan; "Nobody" turns it off.
+* **As in games for two:** history, speech with a voice for each side, drawn arrows, idea arrows, live review, illegal moves, commentary
+  settings, playstyles. The review comes from Quadriga, is only rough, and knows of no deals. "Game" saves and opens `.quad` files and
+  copies PGN4 and FEN4. Moves aren't prepared ahead.
+
+`cargo run --release --example quad_match -- 25 60 8 quiesce=0` lets two versions of the engine play each other.
+
 **Fairy pieces.** "Pieces" opens a 15 by 15 board with your piece in the middle. Drag from it along the way it goes, or
 click a square to go there straight; "Repeat" mirrors that in up to eight directions, and "Stops anywhere on the way" makes
 it a line. A way is blocked by pieces on its squares unless it jumps. Captures can be drawn separately. Arrows follow what you
@@ -71,8 +91,8 @@ an agent's plan for a move you may never ask for; at the usage limit it stops.
 **Effort and playstyle** are set for each agent in its card. Effort depends on the agent and model. The playstyle goes
 along with every request for a move, so a change counts from the next one; the opponent isn't told.
 
-**Game tabs.** Choose **+ New tab** (Ctrl+T, or Command+T on Mac) to open a fresh board next to the current
-game. Choose players in their cards. Click a tab or use Ctrl+Tab and Ctrl+Shift+Tab to switch. Only the active
+**Game tabs.** Choose **+ New tab** (Ctrl+T, or Command+T on Mac) and then two or four players to open a fresh board next to the current
+game. Keys 1 and 2, or the arrow keys and Enter, choose too. Choose players in their cards. Click a tab or use Ctrl+Tab and Ctrl+Shift+Tab to switch. Only the active
 game starts new turns. Each tab keeps its players, moves, chat, board settings and voices. A new
 tab begins with the voices, speed and volume of the current one, and voices that belong to a player are the same in all tabs. All tabs,
 including fresh and finished games, reopen in order with the last active tab selected. Confirming **Close tab**

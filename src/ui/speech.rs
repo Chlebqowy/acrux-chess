@@ -193,7 +193,7 @@ impl ChessApp {
             for side in Color::ALL {
                 let players = self.players();
                 let owner = self.speech.owners(&players)[side as usize].clone();
-                blend_menu(ui, side, self.speech.blend(&owner), &known, on);
+                blend_menu(ui, color_name(side), self.speech.blend(&owner), &known, on);
                 if let Some(player) = &players[side as usize] {
                     self.keep_voice(ui, side, player, &owner);
                 }
@@ -243,14 +243,14 @@ pub(super) fn say_with(speech: &Speech, text: &str, kinds: &[crate::game::Kind],
 }
 
 /// The voices of one side, each with its share if there are several.
-fn blend_menu(ui: &mut Ui, side: Color, blend: &mut Blend, known: &[String], on: bool) {
+pub(super) fn blend_menu(ui: &mut Ui, owner: &str, blend: &mut Blend, known: &[String], on: bool) {
     let (mut gone, mut set) = (None, None);
     let several = blend.0.len() > 1;
     for n in 0..blend.0.len() {
         let mut percent = blend.percent(n);
         let voice = &mut blend.0[n].0;
         ui.horizontal(|ui| {
-            let title = if n == 0 { color_name(side) } else { "with" };
+            let title = if n == 0 { owner } else { "with" };
             ui.add_sized([38.0, 20.0], egui::Label::new(title));
             // Not a ComboBox: only one popup can be open, so its list would close this menu.
             let button = Button::new(title_of(voice)).right_text(SubMenuButton::arrow_atom(None)).min_size(egui::vec2(190.0, 0.0));
@@ -288,7 +288,7 @@ fn blend_menu(ui: &mut Ui, side: Color, blend: &mut Blend, known: &[String], on:
     }
     // Something other than what is in it already.
     let other = known.iter().find(|name| blend.0.iter().all(|(n, _)| n != *name));
-    let more = ui.add_enabled(blend.0.len() < Blend::MOST && other.is_some(), Button::new(format!("+ Blend another voice into {}'s", color_name(side))));
+    let more = ui.add_enabled(blend.0.len() < Blend::MOST && other.is_some(), Button::new(format!("+ Blend another voice into {owner}'s")));
     let why = if known.is_empty() { "Turn speech on first" } else { "Four voices are the most" };
     if more.on_hover_text("Up to four voices, each with its share in percent").on_disabled_hover_text(why).clicked()
         && let Some(name) = other

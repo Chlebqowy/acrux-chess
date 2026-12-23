@@ -196,8 +196,13 @@ pub(super) fn bubble(ui: &mut Ui, seat: &Seat, name: &str, from: Color, about: O
         own(ui, text);
         return;
     }
+    bubble_of(ui, |ui| avatar(ui, seat, from, 28.0), name, about, text);
+}
+
+/// The same for whoever `avatar` draws.
+pub(super) fn bubble_of(ui: &mut Ui, avatar: impl FnOnce(&mut Ui), name: &str, about: Option<&str>, text: RichText) {
     ui.horizontal_top(|ui| {
-        avatar(ui, seat, from, 28.0);
+        avatar(ui);
         Frame::new().fill(BLACK).corner_radius(10).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;

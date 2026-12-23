@@ -1,9 +1,9 @@
 //! Each open game owns its board, players and conversation. Only the selected table takes turns.
-use super::{ChessApp, Seat, state_dir};
+use super::{ChessApp, Seat, quad::{Quad, Start}, state_dir};
 use crate::game::Game;
 use crate::speech::Blend;
 use cozy_chess::Color;
-use egui::{Context, Key, Modifiers, Panel, ScrollArea, Ui};
+use egui::{Button, Context, Key, Modifiers, Panel, Popup, ScrollArea, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -26,6 +26,8 @@ enum Command {
     New,
     /// In this tab if nothing was played there, else in a new one.
     Start(Box<Game>),
+    /// A game for four, always in a tab of its own.
+    StartQuad(Start),
     Select(usize),
     Close,
 }
@@ -37,6 +39,8 @@ pub struct Games {
     tabs: Vec<ChessApp>,
     closing: bool,
     scroll: bool,
+    /// The row of the new-tab list that Enter takes.
+    lit: usize,
     /// The voices that players keep in every game, as they are on disk.
     voices: Option<BTreeMap<String, Blend>>,
 }
@@ -66,13 +70,13 @@ impl Games {
         if index.active >= ids.len() || ids.len() != index.ids.len() || ids.iter().any(|id| *id >= index.next) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid game tab index"));
         }
-        let mut games = Self { folder, index, saved: None, tabs: vec![first], closing: false, scroll: true, voices: None };
+        let mut games = Self { folder, index, saved: None, tabs: vec![first], closing: false, scroll: true, lit: 0, voices: None };
         for _ in 1..games.index.ids.len() {
             let tab = games.blank(ctx)?;
             games.tabs.push(tab);
         }
         for i in 0..games.tabs.len() {
-            games.restore(i);
+            games.restore(i, ctx);
         }
         games.share_voices();
         Ok(games)
@@ -116,7 +120,7 @@ impl Games {
         Ok(tab)
     }
 
-    fn restore(&mut self, i: usize) {
+    fn restore(&mut self, i: usize, ctx: &Context) {
         let Some(dir) = &self.folder else { return };
         let id = self.index.ids[i];
         let tab = &mut self.tabs[i];
@@ -126,6 +130,27 @@ impl Games {
         }
         tab.keep_settings(path(dir, "settings", id));
         tab.keep_pieces(dir.join("fairy.json"));
+        let quad = path(dir, "quad", id);
+        if quad.exists() {
+            self.seat_four(i, Start::New, ctx);
+        }
+    }
+
+    /// Makes this a tab for four players.
+    fn seat_four(&mut self, i: usize, start: Start, ctx: &Context) {
+        let file = self.folder.as_ref().map(|dir| path(dir, "quad", self.index.ids[i]));
+        let tab = &mut self.tabs[i];
+        match Quad::new(ctx, file) {
+            Ok(mut quad) => {
+                quad.start(start);
+                quad.table.fallback = tab.table.fallback;
+                if tab.track_usage {
+                    quad.table.load_models();
+                }
+                tab.quad = Some(quad);
+            }
+            Err(e) => tab.message = Some(e.to_string()),
+        }
     }
 
     /// Puts a fresh game behind the current one.
@@ -135,7 +160,7 @@ impl Games {
         self.tabs.insert(at, tab);
         self.index.ids.insert(at, self.index.next);
         self.index.next += 1;
-        self.restore(at);
+        self.restore(at, ctx);
         let [from, to] = self.tabs.get_disjoint_mut([at - 1, at]).expect("two tabs");
         (to.speech.voices, to.speech.speed, to.speech.volume) = (from.speech.voices.clone(), from.speech.speed, from.speech.volume);
         Ok(at)
@@ -150,6 +175,12 @@ impl Games {
             Command::Start(game) => {
                 let at = if self.tabs[current].is_fresh() { current } else { self.insert(ctx)? };
                 self.tabs[at].start_from(*game);
+                at
+            }
+            Command::StartQuad(start) => {
+                // Never in a tab for two, whose players would be gone.
+                let at = self.insert(ctx)?;
+                self.seat_four(at, start, ctx);
                 at
             }
             Command::Select(i) => i,
@@ -177,7 +208,7 @@ impl Games {
             crate::save::replace(&dir.join("tabs.json"), &serde_json::to_string(&self.index)?)?;
             if let Some(old) = self.saved.replace(self.index.clone()) {
                 for id in old.ids.into_iter().filter(|id| !self.index.ids.contains(id)) {
-                    for name in ["game", "settings"] {
+                    for name in ["game", "settings", "quad"] {
                         let _ = std::fs::remove_file(path(dir, name, id));
                     }
                 }
@@ -186,11 +217,59 @@ impl Games {
         Ok(())
     }
 
+    /// The button for a new tab and the list of what it can hold, which works like Acrux's.
+    fn picker(&mut self, ui: &mut Ui, open: bool) -> Option<Command> {
+        let button = ui.button("+ New tab");
+        let id = Popup::default_response_id(&button);
+        let was_open = Popup::is_id_open(ui.ctx(), id);
+        if open {
+            Popup::open_id(ui.ctx(), id);
+        }
+        if open || !was_open {
+            self.lit = 0;
+        }
+        let modes = [("Two players", "1", Key::Num1), ("Four players", "2", Key::Num2)];
+        let mut chosen = None;
+        if was_open {
+            let take = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            if take(Key::ArrowDown) {
+                self.lit = (self.lit + 1).min(modes.len() - 1);
+            }
+            if take(Key::ArrowUp) {
+                self.lit = self.lit.saturating_sub(1);
+            }
+            chosen = modes.iter().position(|(_, _, key)| take(*key));
+            if take(Key::Enter) {
+                chosen = Some(self.lit);
+            }
+        }
+        Popup::menu(&button).show(|ui| {
+            ui.set_min_width(180.0);
+            ui.weak("New tab");
+            for (n, (name, shortcut, _)) in modes.iter().enumerate() {
+                let row = Button::selectable(self.lit == n, *name).right_text(*shortcut).min_size(egui::vec2(180.0, 0.0));
+                let row = ui.add(row);
+                row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
+                if row.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                    self.lit = n;
+                }
+                if row.clicked() {
+                    chosen = Some(n);
+                }
+            }
+        });
+        let command = if chosen? == 0 { Command::New } else { Command::StartQuad(Start::New) };
+        Popup::close_id(ui.ctx(), id);
+        Some(command)
+    }
+
     pub fn show(&mut self, ui: &mut Ui) {
         let active = self.index.active;
+        let mut pick = false;
         let mut command = ui.input_mut(|input| {
             if input.consume_key(Modifiers::COMMAND, Key::T) {
-                Some(Command::New)
+                pick = true;
+                None
             } else if input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
                 Some(Command::Select((active + self.tabs.len() - 1) % self.tabs.len()))
             } else if input.consume_key(Modifiers::CTRL, Key::Tab) {
@@ -199,12 +278,19 @@ impl Games {
                 None
             }
         });
-        if !self.tabs[active].chat_fullscreen {
+        if pick {
+            // The list hangs from the tabs, which aren't there beside a chat that fills the window.
+            self.tabs[active].chat_fullscreen = false;
+            if let Some(quad) = &mut self.tabs[active].quad {
+                quad.leave_fullscreen();
+            }
+        }
+        if !self.tabs[active].chat_fullscreen && !self.tabs[active].quad.as_ref().is_some_and(Quad::is_fullscreen) {
             Panel::top("game-tabs").resizable(false).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.menu_button("File", |ui| self.tabs[active].file_items(ui));
-                    if ui.button("+ New tab").clicked() {
-                        command = Some(Command::New);
+                    if let Some(new) = self.picker(ui, pick) {
+                        command = Some(new);
                     }
                     if self.closing {
                         ui.label("Close this game and remove its save?");
@@ -223,7 +309,10 @@ impl Games {
                         ui.horizontal(|ui| {
                             for (i, tab) in self.tabs.iter().enumerate() {
                                 let [white, black] = Color::ALL.map(|side| tab.table.seat(side).name());
-                                let title = format!("{} · {white} vs {black}", i + 1);
+                                let title = match tab.quad {
+                                    Some(_) => format!("{} · Four players", i + 1),
+                                    None => format!("{} · {white} vs {black}", i + 1),
+                                };
                                 let response = ui.selectable_label(active == i, title);
                                 if response.clicked() {
                                     command = Some(Command::Select(i));
@@ -254,6 +343,9 @@ impl Games {
         let i = self.index.active;
         ui.push_id(("game", self.index.ids[i]), |ui| self.tabs[i].show(ui));
         if let Some(game) = self.tabs[i].start.take() && let Err(e) = self.run(ui.ctx(), Command::Start(Box::new(game))) {
+            self.tabs[i].message = Some(e.to_string());
+        }
+        if let Some(start) = self.tabs[i].start_quad.take() && let Err(e) = self.run(ui.ctx(), Command::StartQuad(start)) {
             self.tabs[i].message = Some(e.to_string());
         }
         if let Err(e) = self.save_voices(ui) {
@@ -333,6 +425,151 @@ mod tests {
     }
 
     #[test]
+    fn a_game_for_four_has_its_own_tab_and_comes_back() {
+        use crate::quad::{Side, table};
+        use egui_kittest::kittest::NodeT;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        for label in ["e2 White pawn", "e4", "+ New tab", "Four players"] {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+        }
+        fn quad<'a>(h: &'a mut Harness<'static, Option<Games>>) -> &'a mut table::Table {
+            &mut h.state_mut().as_mut().unwrap().tabs[1].quad.as_mut().unwrap().table
+        }
+        assert_eq!(*quad(&mut h).seat(Side::Green), table::Seat::Engine { seconds: 15.0 });
+        for side in [Side::Blue, Side::Yellow, Side::Green] {
+            quad(&mut h).set_seat(side, table::Seat::Human);
+        }
+        h.run_steps(3);
+        let shot = |h: &mut Harness<'static, Option<Games>>, name: &str| {
+            if let Some(folder) = std::env::var_os("SHOTS") {
+                h.render().unwrap().save(Path::new(&folder).join(name)).unwrap();
+            }
+        };
+        // A square out of reach changes nothing.
+        for label in ["h2 Red pawn", "h5", "h2 Red pawn", "h3", "b7 Blue pawn", "c7", "g13 Yellow pawn", "g12", "m8 Green pawn", "l8"] {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+        }
+        h.get_by_label("g1 Red queen").click();
+        h.run_steps(3);
+        shot(&mut h, "quad.png");
+        // Circles and squares are marked as on the other board.
+        h.get_by_label("e5").click_secondary();
+        h.run_steps(2);
+        assert_eq!(h.state().as_ref().unwrap().tabs[1].quad.as_ref().unwrap().marks().len(), 1);
+        assert_eq!(quad(&mut h).game().played().len(), 4);
+        // Going back shows an earlier board and changes nothing.
+        h.get_by_label("History").click();
+        h.run_steps(3);
+        h.key_press(Key::ArrowLeft);
+        h.run_steps(3);
+        h.get_by_label("m8 Green pawn");
+        h.get_by_label("Back to the game").click();
+        h.run_steps(3);
+        h.get_by_label("l8 Green pawn");
+        assert_eq!(quad(&mut h).game().played().len(), 4);
+        // No fairy pieces here.
+        h.get_by_label("File").click();
+        h.run_steps(3);
+        shot(&mut h, "quad-menu.png");
+        for label in ["Load fairy pieces…", "Save fairy pieces…", "Save position…", "Open game…"] {
+            assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+        }
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        quad(&mut h).set_seat(Side::Blue, table::Seat::engine());
+        h.run_steps(2);
+        drop(h);
+
+        let mut h = window(dir.path().into());
+        assert_eq!((quad(&mut h).game().played().len(), quad(&mut h).seat(Side::Blue)), (4, &table::Seat::engine()));
+        assert!(h.state().as_ref().unwrap().tabs[0].quad.is_none());
+        shot(&mut h, "quad-again.png");
+        assert!(dir.path().join("quad-1.json").exists());
+        for label in ["Close tab", "Close game"] {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+        }
+        assert!(!dir.path().join("quad-1.json").exists());
+    }
+
+    #[test]
+    fn a_saved_game_for_four_opens_and_private_words_show_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        let run = |h: &mut Harness<'static, Option<Games>>, start| {
+            h.state_mut().as_mut().unwrap().tabs.last_mut().unwrap().start_quad = Some(start);
+            h.run_steps(4);
+        };
+        run(&mut h, Start::New);
+        let text = |h: &Harness<'static, Option<Games>>| h.state().as_ref().unwrap().tabs.last().unwrap().quad.as_ref().unwrap().filed();
+        let mut file: serde_json::Value = serde_json::from_str(&text(&h)).unwrap();
+        let mut table: serde_json::Value = serde_json::from_str(file["table"].as_str().unwrap()).unwrap();
+        table["seats"] = serde_json::json!(["Human", {"Agent": {"kind": "claude", "model": null, "effort": null}}, {"Engine": {"seconds": 15.0}}, {"Engine": {"seconds": 15.0}}]);
+        table["moves"] = serde_json::json!(["h2h3", "b7c7", "g13g12", "m8l8"]);
+        let line = |from: &str, kind: serde_json::Value, text: &str| serde_json::json!({"from": from, "after": 2, "kind": kind, "text": text});
+        table["log"] = serde_json::json!([
+            line("Red", serde_json::json!({"Told": ["Blue"]}), "Truce until Green is out?"),
+            line("Blue", serde_json::json!({"Told": ["Red"]}), "Deal. I leave your d- and e-pawns alone, you keep your queen off a7."),
+            line("Blue", serde_json::json!({"Told": ["Yellow"]}), "Red trusts me. Let us take the queen."),
+            line("Yellow", serde_json::json!({"Told": []}), "Good luck, everyone."),
+            line("Blue", serde_json::json!("Comment"), "I say one thing and plan another."),
+        ]);
+        file["table"] = table.to_string().into();
+        run(&mut h, Start::Saved(file.to_string()));
+        let tabs = &h.state().as_ref().unwrap().tabs;
+        assert!(tabs.len() == 3 && tabs[0].quad.is_none());
+        let shot = |h: &mut Harness<'static, Option<Games>>, name: &str| {
+            if let Some(folder) = std::env::var_os("SHOTS") {
+                h.render().unwrap().save(Path::new(&folder).join(name)).unwrap();
+            }
+        };
+        shot(&mut h, "quad-talk.png");
+        h.get_by_label("Good luck, everyone.");
+        assert!(h.query_by_label("Red trusts me. Let us take the queen.").is_none());
+        // Once nobody can use it any more, all is told.
+        table["moves"] = serde_json::json!(["h2h3", "resign", "resign", "resign"]);
+        file["table"] = table.to_string().into();
+        run(&mut h, Start::Saved(file.to_string()));
+        h.get_by_label("Red trusts me. Let us take the queen.");
+        h.get_by_label("I say one thing and plan another.");
+        // Someone who only watches sees it all, also before.
+        table["moves"] = serde_json::json!(["h2h3", "b7c7"]);
+        table["seats"][0] = table["seats"][1].clone();
+        file["table"] = table.to_string().into();
+        run(&mut h, Start::Saved(file.to_string()));
+        h.get_by_label("Red trusts me. Let us take the queen.");
+        h.get_by_label("I say one thing and plan another.");
+        shot(&mut h, "quad-end.png");
+        run(&mut h, Start::Saved("{".into()));
+        assert_eq!(h.state().as_ref().unwrap().tabs.len(), 6);
+    }
+
+    #[test]
+    fn a_new_tab_can_be_chosen_with_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        let mut press = |keys: &[Key]| {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::T);
+            h.run_steps(3);
+            if let Some(folder) = std::env::var_os("SHOTS") {
+                h.render().unwrap().save(Path::new(&folder).join("new-tab.png")).unwrap();
+            }
+            for key in keys {
+                h.key_press(*key);
+                h.run_steps(3);
+            }
+            h.state().as_ref().unwrap().tabs.iter().map(|t| t.quad.is_some()).collect::<Vec<_>>()
+        };
+        assert_eq!(press(&[Key::Escape]), [false]);
+        assert_eq!(press(&[Key::Num2]), [false, true]);
+        assert_eq!(press(&[Key::Enter]), [false, true, false]);
+        assert_eq!(press(&[Key::ArrowDown, Key::Enter]), [false, true, false, true]);
+    }
+
+    #[test]
     fn voices_go_along_to_other_tabs() {
         let dir = tempfile::tempdir().unwrap();
         let [heart, nova, emma] = ["af_heart", "af_nova", "bf_emma"].map(Blend::of);
@@ -349,8 +586,10 @@ mod tests {
         (speech.voices[0], speech.speed) = (emma.clone(), 1.4);
         speech.own.remove("Codex");
         h.run_steps(2);
-        h.get_by_label("+ New tab").click();
-        h.run_steps(3);
+        for label in ["+ New tab", "Two players"] {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+        }
         let own: BTreeMap<_, _> = [("Claude Code".to_owned(), heart)].into();
         let check = |h: &Harness<'static, Option<Games>>| {
             let games = h.state().as_ref().unwrap();
@@ -373,8 +612,10 @@ mod tests {
         h.run_steps(3);
         h.get_by_label("e4").click();
         h.run_steps(4);
-        h.get_by_label("+ New tab").click();
-        h.run_steps(3);
+        for label in ["+ New tab", "Two players"] {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+        }
         let games = h.state_mut().as_mut().unwrap();
         assert_eq!(games.index.active, 1);
         let tab = &mut games.tabs[1];

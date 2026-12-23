@@ -26,6 +26,8 @@ sha2 = "0.10"
 tempfile = "3"
 ureq = "3"
 tokio = { version = "1", features = ["full"] }
+# Vector instructions for the four-player engine's network, without unsafe code of our own.
+pulp = "0.22.3"
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["eframe", "wgpu"] }
