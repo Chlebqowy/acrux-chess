@@ -259,11 +259,17 @@ impl Quad {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn flash_square(&mut self, square: crate::quad::Square, side: Side) {
+        self.reader.push_flash(square, side, std::time::Instant::now() - std::time::Duration::from_millis(160));
+    }
+
     /// The board, and over it the result.
     fn middle(&mut self, ui: &mut Ui) {
         let ply = self.history.as_ref().map(|h| h.ply);
         let note = self.review.of(ply.unwrap_or(self.table.game().played().len())).filter(|_| self.view.live || self.table.game().end().is_some());
-        if let Some(mv) = self.board.show(ui, &self.table, &self.view, ply, note) {
+        let pronounced = self.reader.highlights(ui);
+        if let Some(mv) = self.board.show(ui, &self.table, &self.view, ply, note, &pronounced) {
             self.message = self.table.play_human(&mv.to_string()).err();
             ui.ctx().request_repaint();
         }

@@ -646,6 +646,29 @@ mod tests {
     }
 
     #[test]
+    fn pronounced_squares_highlight_on_the_four_player_board() {
+        use crate::quad::{Side, Square};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        for label in ["+ New tab", "Four players"] {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+        }
+        {
+            let quad = h.state_mut().as_mut().unwrap().tabs[1].quad.as_mut().unwrap();
+            for (sq, side) in [("g13", Side::Red), ("m10", Side::Blue), ("f7", Side::Yellow), ("d4", Side::Green)] {
+                quad.flash_square(sq.parse::<Square>().unwrap(), side);
+            }
+        }
+        let before = h.output().shapes.len();
+        h.run_steps(2);
+        assert!(h.output().shapes.len() > before);
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            h.render().unwrap().save(Path::new(&folder).join("quad-pronounced.png")).unwrap();
+        }
+    }
+
+    #[test]
     fn a_new_tab_can_be_chosen_with_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = window(dir.path().into());

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Notify, mpsc};
@@ -86,10 +87,28 @@ pub struct Style {
     pub volume: f32,
 }
 
+/// Something to mark on the board at `frac` (`0.0..=1.0`) through a spoken sentence.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cue {
+    pub frac: f32,
+    pub code: u32,
+}
+
+/// The sentence currently being played aloud, and when it started.
+#[derive(Debug, Clone)]
+pub struct Playing {
+    pub seq: u64,
+    pub tag: u64,
+    pub started: Instant,
+    pub duration: Duration,
+    pub cues: Vec<Cue>,
+}
+
 struct Job {
-    text: String,
+    parts: Vec<(String, Vec<Cue>)>,
     style: Style,
     round: u64,
+    tag: u64,
     /// Only make the sound, for later.
     prepare: bool,
 }
@@ -100,9 +119,12 @@ struct Shared {
     open: AtomicUsize,
     /// Raised by `stop`: whatever belongs to an earlier round is dropped.
     round: AtomicU64,
+    /// Raised every time a clip begins playing.
+    seq: AtomicU64,
     hush: Notify,
     voices: Mutex<Vec<String>>,
     trouble: Mutex<Option<String>>,
+    playing: Mutex<Option<Playing>>,
 }
 
 pub struct Speaker {
@@ -138,22 +160,39 @@ impl Speaker {
         if text.is_empty() || self.trouble().is_some() {
             return;
         }
+        let parts = sentences(&text).into_iter().map(|s| (s, Vec::new())).collect();
+        self.say_cued(parts, style, 0);
+    }
+
+    /// Reads pre-split spoken sentences with timing cues for each sentence.
+    pub fn say_cued(&self, parts: Vec<(String, Vec<Cue>)>, style: Style, tag: u64) {
+        let parts: Vec<_> = parts.into_iter().filter(|(s, _)| !s.trim().is_empty()).collect();
+        if parts.is_empty() || self.trouble().is_some() {
+            return;
+        }
         self.shared.open.fetch_add(1, Ordering::AcqRel);
-        let _ = self.jobs.send(Job { text, style, round: self.shared.round.load(Ordering::Acquire), prepare: false });
+        let _ = self.jobs.send(Job { parts, style, round: self.shared.round.load(Ordering::Acquire), tag, prepare: false });
     }
 
     /// Makes the sound of something that will probably be said soon, in the same style.
     pub fn prepare(&self, text: &str, style: Style) {
         let text = speakable(text);
         if !text.is_empty() && self.trouble().is_none() {
-            let _ = self.jobs.send(Job { text, style, round: 0, prepare: true });
+            let parts = sentences(&text).into_iter().map(|s| (s, Vec::new())).collect();
+            let _ = self.jobs.send(Job { parts, style, round: 0, tag: 0, prepare: true });
         }
     }
 
     /// Falls silent and forgets what was still to be said.
     pub fn stop(&self) {
         self.shared.round.fetch_add(1, Ordering::AcqRel);
+        *lock(&self.shared.playing) = None;
         self.shared.hush.notify_waiters();
+    }
+
+    /// The sentence being played right now, if any.
+    pub fn playing(&self) -> Option<Playing> {
+        lock(&self.shared.playing).clone()
     }
 
     /// How many comments are waiting or being read.
@@ -178,6 +217,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// One sentence's sound; the last one of a comment closes it.
 struct Clip {
     file: Option<PathBuf>,
+    duration: Duration,
+    cues: Vec<Cue>,
+    tag: u64,
     round: u64,
     last: bool,
 }
@@ -202,9 +244,8 @@ async fn run(
     let (clips, mut ready) = mpsc::channel::<Clip>(64);
     let make = async {
         while let Some(job) = queue.recv().await {
-            let sentences = sentences(&job.text);
             if job.prepare {
-                for sentence in sentences {
+                for (sentence, _) in job.parts {
                     // Whatever is to be said now goes first.
                     if !queue.is_empty() {
                         break;
@@ -213,11 +254,17 @@ async fn run(
                 }
                 continue;
             }
-            let count = sentences.len();
-            for (n, sentence) in sentences.into_iter().enumerate() {
+            let count = job.parts.len();
+            for (n, (sentence, cues)) in job.parts.into_iter().enumerate() {
                 let current = shared.round.load(Ordering::Acquire) == job.round;
-                let file = if current { Some(studio.clip(&sentence, &job.style).await?) } else { None };
-                if clips.send(Clip { file, round: job.round, last: n + 1 == count }).await.is_err() {
+                let (file, duration) = if current {
+                    let file = studio.clip(&sentence, &job.style).await?;
+                    let duration = clip_duration(&file, &sentence, job.style.speed);
+                    (Some(file), duration)
+                } else {
+                    (None, Duration::ZERO)
+                };
+                if clips.send(Clip { file, duration, cues, tag: job.tag, round: job.round, last: n + 1 == count }).await.is_err() {
                     return Ok(());
                 }
             }
@@ -241,14 +288,28 @@ async fn run(
                         .kill_on_drop(true)
                         .spawn()
                         .with_context(|| format!("Can't start {player}"))?;
+                    let seq = shared.seq.fetch_add(1, Ordering::AcqRel) + 1;
+                    *lock(&shared.playing) = Some(Playing {
+                        seq,
+                        tag: clip.tag,
+                        started: Instant::now(),
+                        duration: clip.duration,
+                        cues: clip.cues,
+                    });
+                    wake();
                     tokio::select! {
                         status = sound.wait() => {
                             let status = status?;
                             if !status.success() {
+                                *lock(&shared.playing) = None;
                                 bail!("{player} stopped with {status}");
                             }
                         }
                         () = &mut hush => { let _ = sound.kill().await; }
+                    }
+                    let mut playing = lock(&shared.playing);
+                    if playing.as_ref().is_some_and(|p| p.seq == seq) {
+                        *playing = None;
                     }
                 }
             }
@@ -320,6 +381,45 @@ impl Studio {
         let _ = std::fs::remove_file(raw);
         Ok(file)
     }
+}
+
+/// How long a clip lasts: exact from a WAV header, or from the 64 kbps CBR MP3 size.
+fn clip_duration(path: &Path, sentence: &str, speed: f32) -> Duration {
+    if path.extension().is_some_and(|e| e == "wav")
+        && let Some(secs) = wav_duration(path)
+    {
+        return Duration::from_secs_f64(secs);
+    }
+    if path.extension().is_some_and(|e| e == "mp3")
+        && let Ok(meta) = std::fs::metadata(path)
+    {
+        let secs = (meta.len().saturating_sub(256) as f64 / 8000.0).max(0.2);
+        return Duration::from_secs_f64(secs);
+    }
+    let fallback = (sentence.len() as f64 / (15.0 * f64::from(speed.max(0.5)))).max(0.4);
+    Duration::from_secs_f64(fallback)
+}
+
+fn wav_duration(path: &Path) -> Option<f64> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let (mut pos, mut byte_rate, mut data_len) = (12usize, None, None);
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let body = pos + 8;
+        if id == b"fmt " && size >= 12 && body + 12 <= bytes.len() {
+            byte_rate = Some(u32::from_le_bytes(bytes[body + 8..body + 12].try_into().ok()?));
+        } else if id == b"data" {
+            data_len = Some(size);
+            break;
+        }
+        pos = body.saturating_add(size).saturating_add(size & 1);
+    }
+    let (rate, len) = (byte_rate?, data_len?);
+    (rate > 0).then(|| len as f64 / f64::from(rate))
 }
 
 /// The same for the same sentence in the same voice, whatever game it is said in.
@@ -409,7 +509,7 @@ impl Helper {
     }
 }
 
-fn sentences(text: &str) -> Vec<String> {
+pub fn sentences(text: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     for word in text.split_whitespace() {
         let current = out.len() - 1;
@@ -641,6 +741,29 @@ mod tests {
     #[test]
     fn splits_sentences() {
         assert_eq!(sentences("Yes. This is the first long sentence. Second one"), ["Yes. This is the first long sentence.", "Second one"]);
+    }
+
+    #[test]
+    fn reads_wav_duration_from_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.wav");
+        // Minimal 44-byte RIFF/WAVE header: 24 kHz mono 16-bit (48_000 bytes/sec), 96_000 data bytes = 2.0 s.
+        let mut wav = Vec::with_capacity(44);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + 96_000).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&24_000u32.to_le_bytes()); // sample rate
+        wav.extend_from_slice(&48_000u32.to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&96_000u32.to_le_bytes());
+        std::fs::write(&path, wav).unwrap();
+        assert_eq!(wav_duration(&path), Some(2.0));
+        assert_eq!(clip_duration(&path, "Hello", 1.0), Duration::from_secs(2));
     }
 
     #[test]

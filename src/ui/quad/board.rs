@@ -1,5 +1,6 @@
 //! The board for four, with the players in its missing corners.
 
+use super::voice::Pronounced;
 use super::{OUT, View, color};
 use crate::quad::review::Judged;
 use crate::quad::table::{Seat, Table};
@@ -71,7 +72,15 @@ impl Board {
     }
 
     /// Draws the game as it is, or as it was after `past` turns. Returns the move a person made.
-    pub(super) fn show(&mut self, ui: &mut Ui, table: &Table, view: &View, past: Option<usize>, note: Option<Judged>) -> Option<Move> {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        table: &Table,
+        view: &View,
+        past: Option<usize>,
+        note: Option<Judged>,
+        pronounced: &[Pronounced],
+    ) -> Option<Move> {
         let area = ui.available_rect_before_wrap();
         let cell = ((area.width().min(area.height()) - 16.0) / SIZE as f32).floor().max(14.0);
         let frame = Rect::from_center_size(area.center().round(), Vec2::splat(cell * SIZE as f32));
@@ -210,6 +219,9 @@ impl Board {
             if self.picked == Some(square) {
                 painter.rect_filled(rect, 0.0, PICKED);
             }
+            if let Some(p) = pronounced.iter().find(|p| p.square == square) {
+                painter.rect_filled(rect, 0.0, color(p.side).gamma_multiply(0.45 * p.alpha));
+            }
             // The names go along the lower and left edges, also around the missing corners.
             let (file, rank) = near.sees(square);
             let name = square.to_string();
@@ -274,6 +286,23 @@ impl Board {
             }
         }
 
+        for p in pronounced {
+            let glow = color(p.side);
+            let rect = rect_of(p.square);
+            let inset = (cell * 0.06).max(1.5);
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(2),
+                Stroke::new((cell * 0.11).max(2.5), glow.gamma_multiply(0.95 * p.alpha)),
+                StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                rect.shrink(inset),
+                CornerRadius::same(2),
+                Stroke::new((cell * 0.04).max(1.0), WHITE.gamma_multiply(0.7 * p.alpha)),
+                StrokeKind::Inside,
+            );
+        }
         let way = |from: Square, to: Square| view.knight.way(rect_of(from).center(), rect_of(to).center(), cell);
         if view.ideas {
             let ideas = table.ideas(ply);
