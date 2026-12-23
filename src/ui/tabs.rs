@@ -362,10 +362,12 @@ impl Games {
         }
         let i = self.index.active;
         ui.push_id(("game", self.index.ids[i]), |ui| {
-            if let Some(table) = &mut self.tabs[i].mafia {
-                table.show(ui);
+            let app = &mut self.tabs[i];
+            if let Some(table) = &mut app.mafia {
+                table.tick(ui.ctx(), app.table.runtime());
+                table.show(ui, &app.agents);
             } else {
-                self.tabs[i].show(ui);
+                app.show(ui);
             }
         });
         if let Some(game) = self.tabs[i].start.take() && let Err(e) = self.run(ui.ctx(), Command::Start(Box::new(game))) {

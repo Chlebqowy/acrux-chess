@@ -117,6 +117,10 @@ pub struct Worker {
 
 impl Worker {
     pub fn spawn(rt: &Runtime, seat: &Seat, reporter: Reporter) -> Option<Self> {
+        Self::spawn_on(rt.handle(), seat, reporter)
+    }
+
+    pub(crate) fn spawn_on(rt: &tokio::runtime::Handle, seat: &Seat, reporter: Reporter) -> Option<Self> {
         let (asks, rx) = tokio::sync::mpsc::unbounded_channel();
         let task = match seat.clone() {
             Seat::Human => return None,

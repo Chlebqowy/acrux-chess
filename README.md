@@ -6,8 +6,12 @@ Play Mafia with friends on one device or play chess with people, coding agents a
 
 Choose **+ New tab → Mafia**. Name 3–30 players and set the number of Mafia members,
 doctors and detectives. Remaining seats are villagers. Mafia must start in the minority.
-All seats are human. Each player claims a seat with a disposable PIN, chats in the lobby,
+Choose a human or installed agent for each seat. Each human claims a seat with a disposable PIN, chats in the lobby,
 then chooses **Lock & pass**. Once everyone has joined, deal the roles.
+
+From the shared screen, **Ask agents to chat** requests one discussion round. **Run agent turns**
+requests actions for the current phase only. Both use the selected backends and their default models.
+Agents receive public game information, their own role, reports and visible chat. No engine plays Mafia.
 
 At night, Mafia vote for a victim, doctors protect a player and detectives privately
 learn whether someone belongs to the Mafia. Each special role has its own members-only

@@ -1,5 +1,7 @@
 //! Shared-device Mafia. Only the unlocked seat can read its role or act.
+mod agents;
 use Role::*;
+use acrux::orbit::backend::BackendKind;
 use egui::{Button, ScrollArea, TextEdit, Ui};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -14,6 +16,8 @@ enum Role {
 #[derive(Default)]
 struct Player {
     name: String,
+    agent: Option<BackendKind>,
+    worker: Option<crate::player::Worker>,
     pin: String,
     role: Role,
     dead: bool,
@@ -33,6 +37,7 @@ enum Phase {
 }
 
 pub(super) struct Table {
+    batch: Option<agents::Batch>,
     session: u64,
     players: Vec<Player>,
     counts: [usize; 3],
@@ -50,6 +55,7 @@ pub(super) struct Table {
 impl Default for Table {
     fn default() -> Self {
         let mut t = Self {
+            batch: None,
             session: 0,
             players: vec![],
             counts: [1, 1, 1],
@@ -98,6 +104,9 @@ impl Table {
     }
     fn unlock(&mut self) {
         let p = &mut self.players[self.selected];
+        if p.agent.is_some() || p.dead {
+            return;
+        }
         if self.phase == Phase::Lobby
             && p.pin.is_empty()
             && self.pin.len() >= 4
@@ -116,7 +125,10 @@ impl Table {
     fn start(&mut self) {
         if self.phase != Phase::Lobby
             || !self.valid()
-            || self.players.iter().any(|p| p.pin.is_empty())
+            || self
+                .players
+                .iter()
+                .any(|p| p.agent.is_none() && p.pin.is_empty())
         {
             return;
         }
@@ -194,9 +206,12 @@ impl Table {
         {
             return;
         }
+        self.lock();
+        self.commit_action(i, target);
+    }
+    fn commit_action(&mut self, i: usize, target: Option<usize>) {
         self.players[i].target = target;
         self.players[i].ready = true;
-        self.lock();
         if self.players.iter().all(|p| p.dead || p.ready) {
             self.resolve()
         }
@@ -262,7 +277,7 @@ impl Table {
             self.round += 1
         }
     }
-    pub(super) fn show(&mut self, ui: &mut Ui) {
+    pub(super) fn show(&mut self, ui: &mut Ui, available: &[(BackendKind, bool)]) {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(format!(
                 "Mafia  ·  {:?} {}",
@@ -275,10 +290,10 @@ impl Table {
             ));
             ui.weak("Pass and play on this device. Closing the game or quitting clears the table.");
             ui.separator();
-            ScrollArea::vertical().show(ui, |ui| self.body(ui));
+            ScrollArea::vertical().show(ui, |ui| self.body(ui, available));
         });
     }
-    fn body(&mut self, ui: &mut Ui) {
+    fn body(&mut self, ui: &mut Ui, available: &[(BackendKind, bool)]) {
         if self.phase == Phase::Setup {
             let mut n = self.players.len();
             if ui
@@ -308,20 +323,7 @@ impl Table {
                 self.phase = Phase::Lobby
             }
             ui.separator();
-            egui::Grid::new("names").num_columns(4).show(ui, |ui| {
-                for (i, p) in self.players.iter_mut().enumerate() {
-                    ui.label(format!("#{}", i + 1));
-                    ui.add(
-                        TextEdit::singleline(&mut p.name)
-                            .hint_text(format!("Player {} name", i + 1))
-                            .desired_width(180.)
-                            .char_limit(32),
-                    );
-                    if i % 2 == 1 {
-                        ui.end_row()
-                    }
-                }
-            });
+            self.roster(ui, available);
             return;
         }
         ui.label(format!(
@@ -332,6 +334,7 @@ impl Table {
             self.counts[2]
         ));
         if self.phase == Phase::Over {
+            self.public_log(ui);
             ui.heading(&self.messages.last().unwrap().1);
             for p in &self.players {
                 ui.label(format!("{} · {:?}", p.name, p.role));
@@ -340,6 +343,7 @@ impl Table {
                 for p in &mut self.players {
                     *p = Player {
                         name: p.name.clone(),
+                        agent: p.agent,
                         ..Default::default()
                     }
                 }
@@ -395,11 +399,19 @@ impl Table {
             });
         } else {
             let lobby = self.phase == Phase::Lobby;
+            if self.players.iter().any(|p| p.agent.is_some()) {
+                self.agent_controls(ui);
+                if self.batch.is_some() {
+                    return;
+                }
+            }
             if lobby {
                 ui.label("Choose your name and set a new PIN to join pre-game chat. Use a disposable PIN.");
                 if ui
                     .add_enabled(
-                        self.players.iter().all(|p| !p.pin.is_empty()),
+                        self.players
+                            .iter()
+                            .all(|p| p.agent.is_some() || !p.pin.is_empty()),
                         Button::new("Deal roles & start"),
                     )
                     .clicked()
@@ -422,7 +434,7 @@ impl Table {
                     };
                     if ui
                         .add_enabled(
-                            !p.dead,
+                            !p.dead && p.agent.is_none(),
                             Button::selectable(self.selected == i, format!("{}{status}", p.name)),
                         )
                         .clicked()
@@ -432,7 +444,7 @@ impl Table {
                     }
                 }
             });
-            if self.players[self.selected].dead {
+            if self.players[self.selected].dead || self.players[self.selected].agent.is_some() {
                 return;
             }
             ui.horizontal(|ui| {
@@ -591,7 +603,7 @@ mod tests {
         for i in 0..4 {
             t.seat = Some(i);
             t.private = i != 3;
-            let mut h = Harness::builder().build_ui(|ui| t.show(ui));
+            let mut h = Harness::builder().build_ui(|ui| t.show(ui, &[]));
             h.run_steps(3);
             for (j, name) in ["Mafia chat", "Doctor chat", "Detective chat"]
                 .iter()
