@@ -109,7 +109,7 @@ impl Reader {
         // A person knows what they wrote.
         let Some(from) = line.from.filter(|s| spoken && player(table, *s).is_some()) else { return };
         if let (Some(speaker), Some(heard)) = (&self.speaker, &self.heard) {
-            let parts = prepare_quad_speech(&line.text);
+            let parts = prepare_quad_speech(&addressed_text(line));
             speaker.say_cued(parts, Style { voice: heard[from as usize].clone(), speed: voices.speed, volume: voices.volume }, from as u64);
         }
     }
@@ -287,6 +287,22 @@ fn pack_square(square: Square) -> u32 {
 
 fn unpack_square(code: u32) -> Option<Square> {
     Square::new((code & 0xff) as i8, ((code >> 8) & 0xff) as i8)
+}
+
+fn addressed_text(line: &Line) -> String {
+    let Kind::Told(to) = &line.kind else {
+        return line.text.clone();
+    };
+    let who = match to.as_slice() {
+        [] => "everyone".to_owned(),
+        [one] => one.name().to_owned(),
+        [a, b] => format!("{} and {}", a.name(), b.name()),
+        many => {
+            let names: Vec<_> = many.iter().map(|s| s.name()).collect();
+            format!("{}, and {}", names[..names.len() - 1].join(", "), names[names.len() - 1])
+        }
+    };
+    format!("To {who}: {}", line.text)
 }
 
 /// Converts four-player text into spoken sentences with normalized timing cues for every mentioned square.
@@ -603,5 +619,23 @@ mod tests {
         reader.push_flash(sq, Side::Yellow, now - Duration::from_secs_f32(FADE_IN + 0.05));
         let (active, _) = reader.active_at(now);
         assert_eq!(active, [Pronounced { square: sq, side: Side::Yellow, alpha: 1.0 }]);
+    }
+
+    #[test]
+    fn spoken_messages_name_who_they_address() {
+        let line = |kind, text: &str| Line { from: Some(Side::Red), after: 1, kind, text: text.into(), ideas: Vec::new() };
+        assert_eq!(addressed_text(&line(Kind::Comment, "I push d4.")), "I push d4.");
+        assert_eq!(addressed_text(&line(Kind::Told(Vec::new()), "Watch g13!")), "To everyone: Watch g13!");
+        assert_eq!(addressed_text(&line(Kind::Told(vec![Side::Blue]), "Truce?")), "To Blue: Truce?");
+        assert_eq!(addressed_text(&line(Kind::Told(vec![Side::Blue, Side::Green]), "Stop Yellow.")), "To Blue and Green: Stop Yellow.");
+        assert_eq!(
+            addressed_text(&line(Kind::Told(vec![Side::Blue, Side::Yellow, Side::Green]), "Hi.")),
+            "To Blue, Yellow, and Green: Hi."
+        );
+        // Square cues are still extracted cleanly after the recipient prefix.
+        let parts = prepare_quad_speech(&addressed_text(&line(Kind::Told(vec![Side::Blue]), "Attack g13!")));
+        assert_eq!(parts[0].0, "To Blue: Attack G 13!");
+        assert_eq!(unpack_square(parts[0].1[0].code).unwrap().to_string(), "g13");
+        assert!(parts[0].1[0].frac > 0.4);
     }
 }
