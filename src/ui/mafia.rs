@@ -86,6 +86,22 @@ impl Default for Table {
     }
 }
 
+// As in four-player chess, only the first seat for a backend uses its saved voice.
+// Slot zero is the narrator. Display names and model choices never identify an agent.
+fn voice_owner(players: &[Player], slot: usize) -> Option<String> {
+    let i = slot.checked_sub(1)?;
+    let Seat::Agent { kind, .. } = &players.get(i)?.seat else {
+        return None;
+    };
+    if players[..i]
+        .iter()
+        .any(|p| matches!(&p.seat, Seat::Agent { kind: other, .. } if other == kind))
+    {
+        return None;
+    }
+    players[i].seat.player()
+}
+
 impl Table {
     fn resize(&mut self, n: usize) {
         let defaults = [
@@ -361,7 +377,14 @@ impl Table {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let names = std::iter::once("Narrator")
                         .chain(self.players.iter().map(|p| p.name.as_str()));
-                    speech.town_menu(ui, models.runtime(), names.zip(&mut self.voices));
+                    let voices =
+                        names
+                            .zip(&mut self.voices)
+                            .enumerate()
+                            .map(|(slot, (name, voice))| {
+                                (name, voice, voice_owner(&self.players, slot))
+                            });
+                    speech.town_menu(ui, models.runtime(), voices);
                 });
             });
             if let Some(error) = speech.trouble() {
@@ -394,7 +417,9 @@ impl Table {
         }
         // Drain even when muted so enabling speech never replays old chat.
         for (index, voice) in self.pending_speech.drain(..) {
-            speech.read_public(&self.messages[index].1, &self.voices[voice]);
+            let owner = voice_owner(&self.players, voice);
+            let blend = speech.town_voice(owner.as_deref(), &self.voices[voice]);
+            speech.read_public(&self.messages[index].1, blend);
         }
     }
 
@@ -781,12 +806,47 @@ mod tests {
     }
 
     #[test]
+    fn saved_voice_follows_first_agent_across_seat_and_model_changes() {
+        let mut table = Table::default();
+        let mut speech = Speech::default();
+        let saved = Blend::of("af_nova");
+        let kind = BackendKind::Claude;
+        speech.own.insert(kind.label().to_owned(), saved.clone());
+        table.players[0].name = kind.label().into();
+        table.players[1].seat = Seat::Agent {
+            kind,
+            model: Some("custom".into()),
+            effort: None,
+        };
+        table.players[2].seat = Seat::agent(kind);
+        let heard = |table: &Table, slot| {
+            speech
+                .town_voice(
+                    voice_owner(&table.players, slot).as_deref(),
+                    &table.voices[slot],
+                )
+                .clone()
+        };
+        assert_eq!(heard(&table, 0), table.voices[0]);
+        assert_eq!(heard(&table, 1), table.voices[1]);
+        assert_eq!(heard(&table, 2), saved);
+        assert_eq!(heard(&table, 3), table.voices[3]);
+        table.players[1].seat = Seat::Human;
+        assert_eq!(heard(&table, 2), table.voices[2]);
+        assert_eq!(heard(&table, 3), saved);
+    }
+
+    #[test]
     fn speech_menu_and_muted_lobby() {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut table = Table::default();
+        table.players[0].seat = Seat::agent(BackendKind::Claude);
         table.post(None, Some(0), "Hello".into());
         let models = models();
         let mut speech = Speech::default();
+        speech
+            .own
+            .insert(BackendKind::Claude.label().into(), Blend::of("af_nova"));
         let mut h = Harness::builder()
             .with_context_setup(look::install)
             .with_size([760., 520.])
@@ -797,7 +857,12 @@ mod tests {
         for label in ["Read town chat aloud", "Narrator", "Skip"] {
             h.get_by_label(label);
         }
+        h.get_by_label_contains("Nova, American, female");
+        h.get_by_label("Always Claude Code's voice").click();
+        h.run_steps(4);
+        h.get_by_label_contains("Fenrir, American, male");
         drop(h);
+        assert!(!speech.own.contains_key(BackendKind::Claude.label()));
         assert!(table.pending_speech.is_empty());
         assert_eq!(speech.open(), 0);
     }

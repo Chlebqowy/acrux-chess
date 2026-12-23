@@ -76,7 +76,7 @@ impl Speech {
     }
 
     pub(super) fn town_menu<'a>(&mut self, ui: &mut Ui, rt: &tokio::runtime::Handle,
-        voices: impl Iterator<Item = (&'a str, &'a mut Blend)>) {
+        voices: impl Iterator<Item = (&'a str, &'a mut Blend, Option<String>)>) {
         let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
         MenuButton::from_button(Button::new("Speech").selected(self.on)).config(config).ui(ui, |ui| {
             let mut on = self.on;
@@ -93,14 +93,29 @@ impl Speech {
             ui.separator();
             let known = self.speaker.as_ref().map(Speaker::voices).unwrap_or_default();
             ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                for (i, (name, voice)) in voices.enumerate() {
+                for (i, (name, voice, owner)) in voices.enumerate() {
                     ui.push_id(i, |ui| {
                         ui.strong(name);
-                        blend_menu(ui, "Voice", voice, &known, on);
+                        let saved = owner.as_ref().and_then(|key| self.own.get_mut(key));
+                        let mut keep = saved.is_some();
+                        blend_menu(ui, "Voice", saved.unwrap_or(voice), &known, on);
+                        if let Some(key) = owner
+                            && ui.checkbox(&mut keep, format!("Always {key}'s voice")).changed()
+                        {
+                            if keep {
+                                self.own.insert(key, voice.clone());
+                            } else {
+                                self.own.remove(&key);
+                            }
+                        }
                     });
                 }
             });
         });
+    }
+
+    pub(super) fn town_voice<'a>(&'a self, owner: Option<&str>, fallback: &'a Blend) -> &'a Blend {
+        owner.and_then(|key| self.own.get(key)).unwrap_or(fallback)
     }
 
     pub(super) fn read_public(&self, text: &str, voice: &Blend) {
