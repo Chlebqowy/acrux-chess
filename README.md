@@ -73,7 +73,8 @@ along with every request for a move, so a change counts from the next one; the o
 
 **Game tabs.** Choose **+ New tab** (Ctrl+T, or Command+T on Mac) to open a fresh board next to the current
 game. Choose players in their cards. Click a tab or use Ctrl+Tab and Ctrl+Shift+Tab to switch. Only the active
-game starts new turns. Each tab keeps its players, moves, chat, board settings and voice preferences. All tabs,
+game starts new turns. Each tab keeps its players, moves, chat, board settings and voices. A new
+tab begins with the voices, speed and volume of the current one, and voices that belong to a player are the same in all tabs. All tabs,
 including fresh and finished games, reopen in order with the last active tab selected. Confirming **Close tab**
 removes that tab's save. Save a PGN first if you want to keep a copy.
 

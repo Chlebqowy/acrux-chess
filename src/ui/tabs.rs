@@ -1,9 +1,11 @@
 //! Each open game owns its board, players and conversation. Only the selected table takes turns.
 use super::{ChessApp, Seat, state_dir};
 use crate::game::Game;
+use crate::speech::Blend;
 use cozy_chess::Color;
 use egui::{Context, Key, Modifiers, Panel, ScrollArea, Ui};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +37,8 @@ pub struct Games {
     tabs: Vec<ChessApp>,
     closing: bool,
     scroll: bool,
+    /// The voices that players keep in every game, as they are on disk.
+    voices: Option<BTreeMap<String, Blend>>,
 }
 
 fn path(folder: &Path, name: &str, id: u64) -> PathBuf {
@@ -62,7 +66,7 @@ impl Games {
         if index.active >= ids.len() || ids.len() != index.ids.len() || ids.iter().any(|id| *id >= index.next) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid game tab index"));
         }
-        let mut games = Self { folder, index, saved: None, tabs: vec![first], closing: false, scroll: true };
+        let mut games = Self { folder, index, saved: None, tabs: vec![first], closing: false, scroll: true, voices: None };
         for _ in 1..games.index.ids.len() {
             let tab = games.blank(ctx)?;
             games.tabs.push(tab);
@@ -70,7 +74,36 @@ impl Games {
         for i in 0..games.tabs.len() {
             games.restore(i);
         }
+        games.share_voices();
         Ok(games)
+    }
+
+    /// Gives every tab the voices that players keep.
+    fn share_voices(&mut self) {
+        let file = self.folder.as_ref().and_then(|dir| std::fs::read(dir.join("voices.json")).ok());
+        self.voices = file.and_then(|data| serde_json::from_slice(&data).ok());
+        let voices = self.voices.clone().unwrap_or_else(|| {
+            // Each tab once had its own. Where they differ, the one in use counts.
+            let mut all = self.tabs[self.index.active].speech.own.clone();
+            for (player, voice) in self.tabs.iter().flat_map(|t| &t.speech.own) {
+                all.entry(player.clone()).or_insert_with(|| voice.clone());
+            }
+            all
+        });
+        self.tabs.iter_mut().for_each(|t| t.speech.own = voices.clone());
+    }
+
+    /// Not while a slider is held.
+    fn save_voices(&mut self, ui: &Ui) -> io::Result<()> {
+        let now = &self.tabs[self.index.active].speech.own;
+        if self.voices.as_ref() == Some(now) || ui.input(|i| i.pointer.any_down()) {
+            return Ok(());
+        }
+        if let Some(dir) = &self.folder {
+            crate::save::replace(&dir.join("voices.json"), &serde_json::to_string(now)?)?;
+        }
+        self.voices = Some(now.clone());
+        Ok(())
     }
 
     fn blank(&self, ctx: &Context) -> io::Result<ChessApp> {
@@ -103,12 +136,15 @@ impl Games {
         self.index.ids.insert(at, self.index.next);
         self.index.next += 1;
         self.restore(at);
+        let [from, to] = self.tabs.get_disjoint_mut([at - 1, at]).expect("two tabs");
+        (to.speech.voices, to.speech.speed, to.speech.volume) = (from.speech.voices.clone(), from.speech.speed, from.speech.volume);
         Ok(at)
     }
 
     fn run(&mut self, ctx: &Context, command: Command) -> io::Result<()> {
         let current = self.index.active;
         self.tabs[current].speech.stop();
+        let own = self.tabs[current].speech.own.clone();
         let next = match command {
             Command::New => self.insert(ctx)?,
             Command::Start(game) => {
@@ -125,6 +161,7 @@ impl Games {
             Command::Close => return Ok(()),
         };
         self.index.active = next;
+        self.tabs[next].speech.own = own;
         if let Some(dir) = &self.folder {
             self.tabs[next].keep_pieces(dir.join("fairy.json"));
         }
@@ -219,6 +256,9 @@ impl Games {
         if let Some(game) = self.tabs[i].start.take() && let Err(e) = self.run(ui.ctx(), Command::Start(Box::new(game))) {
             self.tabs[i].message = Some(e.to_string());
         }
+        if let Err(e) = self.save_voices(ui) {
+            self.tabs[i].message = Some(format!("Couldn't save the voices: {e}"));
+        }
         if let Err(e) = self.save() {
             self.tabs[i].message = Some(format!("Couldn't save open tabs: {e}"));
         }
@@ -290,6 +330,39 @@ mod tests {
         drop(h);
         let h = window(dir.path().into());
         assert_eq!(h.state().as_ref().unwrap().tabs[1].table.game.fen(), fen);
+    }
+
+    #[test]
+    fn voices_go_along_to_other_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let [heart, nova, emma] = ["af_heart", "af_nova", "bf_emma"].map(Blend::of);
+        // As it was when each tab had its own.
+        std::fs::write(dir.path().join("tabs.json"), r#"{"ids":[0,1],"active":0,"next":2}"#).unwrap();
+        for (file, player, voice) in [("settings.json", "Claude Code", &heart), ("settings-1.json", "Codex", &nova)] {
+            let own = [(player.to_owned(), voice.clone())].into();
+            crate::save::Settings { own_voices: own, ..Default::default() }.save(&dir.path().join(file)).unwrap();
+        }
+        let mut h = window(dir.path().into());
+        let games = h.state_mut().as_mut().unwrap();
+        assert!(games.tabs.iter().all(|t| t.speech.own.len() == 2));
+        let speech = &mut games.tabs[0].speech;
+        (speech.voices[0], speech.speed) = (emma.clone(), 1.4);
+        speech.own.remove("Codex");
+        h.run_steps(2);
+        h.get_by_label("+ New tab").click();
+        h.run_steps(3);
+        let own: BTreeMap<_, _> = [("Claude Code".to_owned(), heart)].into();
+        let check = |h: &Harness<'static, Option<Games>>| {
+            let games = h.state().as_ref().unwrap();
+            let speech = &games.tabs[1].speech;
+            assert_eq!((games.index.active, &speech.voices[0], speech.speed, &speech.own), (1, &emma, 1.4, &own));
+        };
+        check(&h);
+        drop(h);
+        // A voice that was given up stays away, although an old file still has it.
+        let h = window(dir.path().into());
+        check(&h);
+        assert!(h.state().as_ref().unwrap().tabs.iter().all(|t| t.speech.own == own));
     }
 
     #[test]
