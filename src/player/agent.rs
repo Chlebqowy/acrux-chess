@@ -3,7 +3,7 @@
 
 use acrux::orbit::usage::UsageCommand;
 use super::{Ask, Report, Reporter, Say};
-use acrux::orbit::acp::{AcpClient, AcpEvent, ModelOption, kimi};
+use acrux::orbit::acp::{AcpClient, AcpEvent, ModelOption, RawDirection, kimi};
 use acrux::orbit::backend::{
     self, AgentClient, BackendKind, ClaudeClient, CodexClient, LocalClient, LocalRuntimeManager, ResumeMode,
     agy_default_models, claude_default_models,
@@ -309,6 +309,7 @@ async fn turn(
     session.briefed = true;
 
     let mut text = String::new();
+    let mut codex_detail = None;
     let mut error: Option<String> = None;
     loop {
         let event = if let Some(why) = &error {
@@ -320,6 +321,11 @@ async fn turn(
             session.events.recv().await
         };
         match event.context("The agent closed its connection")? {
+            AcpEvent::RawLog(line) if kind == BackendKind::Codex && matches!(line.direction, RawDirection::Stderr) => {
+                if let Some(detail) = codex_diagnostic(&line.payload) {
+                    codex_detail = Some(detail);
+                }
+            }
             AcpEvent::AgentMessageChunk(chunk) => {
                 text.push_str(&chunk);
                 reporter.say(ask.id, Say::Text(chunk));
@@ -345,6 +351,12 @@ async fn turn(
             AcpEvent::RpcError { context, message } => match context.as_str() {
                 "session/set_model" | "session/set_mode" | "session/set_config_option" => bail!("{context}: {message}"),
                 "JSON-RPC parse" => {}
+                "codex" if message == "Codex exited before the turn completed" => {
+                    error = Some(match codex_detail.take() {
+                        Some(detail) => format!("{message}. Codex stderr: {detail}"),
+                        None => message,
+                    });
+                }
                 _ => error = Some(message),
             },
             AcpEvent::PromptFinished { stop_reason } => {
@@ -362,9 +374,25 @@ async fn turn(
     }
 }
 
+// Keep only a short CLI diagnostic. Raw logs also carry prompts and unrelated startup warnings.
+fn codex_diagnostic(line: &str) -> Option<String> {
+    let line = line.trim();
+    let lower = line.to_ascii_lowercase();
+    ["error:", "fatal:", "error ", "thread '"].iter()
+        .any(|prefix| lower.starts_with(prefix))
+        .then(|| line.chars().filter(|c| !c.is_control()).take(300).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_diagnostics_skip_noise_and_bound_the_message() {
+        assert_eq!(codex_diagnostic("WARNING: startup"), None);
+        assert_eq!(codex_diagnostic("  ERROR: invalid option "), Some("ERROR: invalid option".into()));
+        assert_eq!(codex_diagnostic(&format!("error: {}", "x".repeat(500))).unwrap().len(), 300);
+    }
 
     fn model(id: &str, name: &str) -> ModelOption {
         ModelOption { id: id.into(), name: name.into(), ..Default::default() }
