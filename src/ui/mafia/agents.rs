@@ -139,7 +139,11 @@ impl Table {
             let talk = ui.button("Ask agents to chat").clicked();
             let act = self.phase != Phase::Lobby && ui.button("Run agent turns").clicked();
             if talk || act {
-                self.lock();
+                if self.seat.is_none() {
+                    self.lock()
+                } else {
+                    self.error.clear()
+                }
                 self.batch = Some(Batch {
                     act,
                     next: 0,

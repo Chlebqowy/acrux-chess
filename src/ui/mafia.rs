@@ -609,6 +609,9 @@ impl Table {
                                 .char_limit(12)
                                 .id_salt(("pin", self.session)),
                         );
+                        edit.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Seat PIN")
+                        });
                         ui.button(if p.pin.is_empty() {
                             "Set PIN & join"
                         } else {
@@ -631,6 +634,14 @@ impl Table {
         available: &[(BackendKind, bool)],
         models: &crate::table::Table,
     ) {
+        if let Some(i) = self.seat {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("Writing as {}", self.players[i].name));
+                if ui.button("Lock & pass").clicked() {
+                    self.lock()
+                }
+            });
+        }
         if self.batch.is_some() {
             self.agent_controls(ui);
             return;
@@ -661,33 +672,26 @@ impl Table {
                 "Use unique names and fit all roles. Mafia must be a nonempty minority.",
             );
         }
-        if let Some(i) = self.seat {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(&self.players[i].name);
-                if ui.button("Lock & pass").clicked() {
-                    self.lock()
-                }
-            });
-        } else {
-            if self.players.iter().any(|p| p.seat != Seat::Human) {
-                ui.add_enabled_ui(self.valid(), |ui| self.agent_controls(ui));
-                if self.batch.is_some() {
-                    return;
-                }
-            }
-            let ready = self.valid()
-                && self
-                    .players
-                    .iter()
-                    .all(|p| p.seat != Seat::Human || !p.pin.is_empty());
-            if Self::primary(ui, "Deal roles & start", ready) {
-                self.start();
+        if self.players.iter().any(|p| p.seat != Seat::Human) {
+            ui.add_enabled_ui(self.valid(), |ui| self.agent_controls(ui));
+            if self.batch.is_some() {
                 return;
             }
+        }
+        let ready = self.valid()
+            && self
+                .players
+                .iter()
+                .all(|p| p.seat != Seat::Human || !p.pin.is_empty());
+        if Self::primary(ui, "Deal roles & start", ready) {
+            self.start();
+            return;
+        }
+        if self.seat.is_none() {
             self.pin_entry(ui);
-            if !self.error.is_empty() {
-                ui.colored_label(ui.visuals().warn_fg_color, &self.error);
-            }
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, &self.error);
         }
         ui.weak("Use a disposable PIN. Quitting clears the table.");
         self.roster(ui, available, models);
@@ -745,8 +749,14 @@ impl Table {
                 "Town chat opens at dawn."
             } else if self.phase == Phase::Over {
                 "Game over"
+            } else if self.players[self.selected].seat != Seat::Human
+                || self.players[self.selected].dead
+            {
+                "Select a living human seat to write."
+            } else if self.players[self.selected].pin.is_empty() {
+                "Set a PIN to join town chat."
             } else {
-                "Join or unlock a seat to write."
+                "Seat locked. Enter your PIN to resume writing."
             });
             return;
         }
@@ -834,6 +844,42 @@ mod tests {
         table.players[1].seat = Seat::Human;
         assert_eq!(heard(&table, 2), table.voices[2]);
         assert_eq!(heard(&table, 3), saved);
+    }
+
+    #[test]
+    fn joining_keeps_chat_available_during_agent_discussion() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut table = Table::default();
+        table.players[1].seat = Seat::agent(BackendKind::Claude);
+        let models = models();
+        let mut speech = Speech::default();
+        let mut h = Harness::builder()
+            .with_context_setup(look::install)
+            .with_size([1100., 820.])
+            .build_ui(|ui| table.show(ui, &[], &models, &mut speech));
+        h.run_steps(3);
+        h.get_by_label("Seat PIN").focus();
+        h.run_steps(2);
+        h.get_by_label("Seat PIN").type_text("1234");
+        h.run_steps(3);
+        h.get_by_label("Set PIN & join").click();
+        h.run_steps(3);
+        h.get_by_label("Writing as Player 1");
+        h.get_by_label("Ask agents to chat").click();
+        h.run_steps(3);
+        h.get_by_label("Send");
+        h.get_by_label("Stop agents").click();
+        h.run_steps(3);
+        h.get_by_label("Lock & pass").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Send").is_none());
+        h.get_by_label("Seat PIN").focus();
+        h.run_steps(2);
+        h.get_by_label("Seat PIN").type_text("1234");
+        h.run_steps(3);
+        h.get_by_label("Unlock").click();
+        h.run_steps(3);
+        h.get_by_label("Send");
     }
 
     #[test]
