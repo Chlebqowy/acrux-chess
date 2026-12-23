@@ -10,8 +10,8 @@ pub(super) struct Batch {
 }
 
 impl Table {
-    pub(super) fn roster(&mut self, ui: &mut Ui, available: &[(BackendKind, bool)]) {
-        for (i, p) in self.players.iter_mut().enumerate() {
+    pub(super) fn roster(players: &mut [Player], ui: &mut Ui, available: &[(BackendKind, bool)]) {
+        for (i, p) in players.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 let label = ui.label(format!("#{}", i + 1));
                 ui.add(
@@ -49,7 +49,6 @@ impl Table {
             });
     }
     pub(super) fn agent_controls(&mut self, ui: &mut Ui) {
-        self.public_log(ui);
         if !self.error.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.error);
         }
@@ -254,6 +253,24 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn revised_setup_reaches_agents_without_resetting_discussion() {
+        let mut t = Table::default();
+        t.players[0].agent = Some(BackendKind::Claude);
+        t.players[1].pin = "1234".into();
+        assert!(t.accept(0, false, r#"{"message":"Try two Mafia","target":null}"#));
+        t.edit_setup();
+        let mut draft = t.proposal.take().unwrap();
+        draft.counts[0] = 2;
+        t.publish(draft);
+        let prompt = t.prompt(0, false);
+        assert!(prompt.contains("Try two Mafia"));
+        assert!(prompt.contains("2 Mafia"));
+        assert!(prompt.contains(r#""role":null"#));
+        assert_eq!(t.players[1].pin, "1234");
+        assert!(!t.players[0].ready);
+    }
+
     #[test]
     fn agent_information_and_actions_are_scoped() {
         let mut t = Table::default();

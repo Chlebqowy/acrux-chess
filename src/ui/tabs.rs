@@ -412,10 +412,10 @@ mod tests {
     }
 
     #[test]
-    fn mafia_opens_without_chess_controls_and_reopens_at_setup() {
+    fn mafia_opens_without_chess_controls_and_reopens_in_lobby() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = window(dir.path().into());
-        for label in ["+ New tab", "Mafia", "Open lobby"] {
+        for label in ["+ New tab", "Mafia", "Edit setup", "Post setup to chat"] {
             h.get_by_label(label).click();
             h.run_steps(4);
         }
@@ -423,7 +423,7 @@ mod tests {
         assert!(h.query_by_label("File").is_none());
         drop(h);
         let h = window(dir.path().into());
-        h.get_by_label("Open lobby");
+        h.get_by_label("Edit setup");
     }
 
     #[test]

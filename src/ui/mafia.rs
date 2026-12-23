@@ -29,14 +29,19 @@ struct Player {
 #[derive(Default, PartialEq, Debug)]
 enum Phase {
     #[default]
-    Setup,
     Lobby,
     Night,
     Day,
     Over,
 }
 
+struct Proposal {
+    players: Vec<Player>,
+    counts: [usize; 3],
+}
+
 pub(super) struct Table {
+    proposal: Option<Proposal>,
     batch: Option<agents::Batch>,
     session: u64,
     players: Vec<Player>,
@@ -55,11 +60,12 @@ pub(super) struct Table {
 impl Default for Table {
     fn default() -> Self {
         let mut t = Self {
+            proposal: None,
             batch: None,
             session: 0,
             players: vec![],
             counts: [1, 1, 1],
-            phase: Phase::Setup,
+            phase: Phase::Lobby,
             round: 0,
             messages: vec![],
             seat: None,
@@ -84,15 +90,55 @@ impl Table {
         }
     }
     fn valid(&self) -> bool {
-        self.counts[0] > 0
-            && self.counts[0] * 2 < self.players.len()
-            && self.counts.iter().sum::<usize>() <= self.players.len()
-            && self.players.iter().enumerate().all(|(i, p)| {
+        Self::valid_setup(&self.players, self.counts)
+    }
+    fn valid_setup(players: &[Player], counts: [usize; 3]) -> bool {
+        counts[0] > 0
+            && counts[0] * 2 < players.len()
+            && counts.iter().sum::<usize>() <= players.len()
+            && players.iter().enumerate().all(|(i, p)| {
                 !p.name.trim().is_empty()
-                    && self.players[..i]
+                    && players[..i]
                         .iter()
                         .all(|q| !q.name.trim().eq_ignore_ascii_case(p.name.trim()))
             })
+    }
+    fn edit_setup(&mut self) {
+        self.lock();
+        self.proposal = Some(Proposal {
+            counts: self.counts,
+            players: self
+                .players
+                .iter()
+                .map(|p| Player {
+                    name: p.name.clone(),
+                    agent: p.agent,
+                    ..Default::default()
+                })
+                .collect(),
+        });
+    }
+    fn publish(&mut self, mut proposal: Proposal) {
+        for (old, new) in self.players.iter_mut().zip(&mut proposal.players) {
+            if old.name == new.name && old.agent == new.agent {
+                new.pin = std::mem::take(&mut old.pin)
+            }
+        }
+        self.selected = 0;
+        self.players = proposal.players;
+        self.counts = proposal.counts;
+        self.messages
+            .push((None, format!("Proposed setup · {}", self.summary())));
+    }
+    fn summary(&self) -> String {
+        format!(
+            "{} players   ·   {} Mafia   ·   {} doctors   ·   {} detectives   ·   {} villagers",
+            self.players.len(),
+            self.counts[0],
+            self.counts[1],
+            self.counts[2],
+            self.players.len().saturating_sub(self.counts.iter().sum())
+        )
     }
     pub(super) fn lock(&mut self) {
         self.session += 1;
@@ -294,15 +340,23 @@ impl Table {
         });
     }
     fn body(&mut self, ui: &mut Ui, available: &[(BackendKind, bool)]) {
-        if self.phase == Phase::Setup {
-            let mut n = self.players.len();
+        ui.label(self.summary());
+        if let Some(mut draft) = self.proposal.take() {
+            self.public_log(ui);
+            let mut n = draft.players.len();
             if ui
                 .add(egui::Slider::new(&mut n, 3..=30).text("Players"))
                 .changed()
             {
-                self.resize(n)
+                draft.players.truncate(n);
+                while draft.players.len() < n {
+                    draft.players.push(Player {
+                        name: format!("Player {}", draft.players.len() + 1),
+                        ..Default::default()
+                    });
+                }
             }
-            for (count, label) in self
+            for (count, label) in draft
                 .counts
                 .iter_mut()
                 .zip(["Mafia", "Doctors", "Detectives"])
@@ -311,28 +365,27 @@ impl Table {
             }
             ui.label(format!(
                 "{} villagers",
-                n.saturating_sub(self.counts.iter().sum())
+                n.saturating_sub(draft.counts.iter().sum())
             ));
-            if !self.valid() {
+            let valid = Self::valid_setup(&draft.players, draft.counts);
+            if !valid {
                 ui.colored_label(ui.visuals().warn_fg_color,"Use unique names, fit all roles and keep Mafia between one and less than half the table.");
             }
+            ui.weak("Renamed or reassigned seats will need to join again.");
             if ui
-                .add_enabled(self.valid(), Button::new("Open lobby"))
+                .add_enabled(valid, Button::new("Post setup to chat"))
                 .clicked()
             {
-                self.phase = Phase::Lobby
+                self.publish(draft);
+                return;
             }
-            ui.separator();
-            self.roster(ui, available);
+            if ui.button("Cancel").clicked() {
+                return;
+            }
+            Self::roster(&mut draft.players, ui, available);
+            self.proposal = Some(draft);
             return;
         }
-        ui.label(format!(
-            "{} players   ·   {} Mafia   ·   {} doctors   ·   {} detectives",
-            self.players.len(),
-            self.counts[0],
-            self.counts[1],
-            self.counts[2]
-        ));
         if self.phase == Phase::Over {
             self.public_log(ui);
             ui.heading(&self.messages.last().unwrap().1);
@@ -347,7 +400,7 @@ impl Table {
                         ..Default::default()
                     }
                 }
-                self.phase = Phase::Setup;
+                self.phase = Phase::Lobby;
                 self.round = 0;
                 self.messages.clear();
                 self.lock();
@@ -399,6 +452,14 @@ impl Table {
             });
         } else {
             let lobby = self.phase == Phase::Lobby;
+            if lobby && self.batch.is_none() {
+                if ui.button("Edit setup").clicked() {
+                    self.edit_setup();
+                    return;
+                }
+                ui.label("Discuss the setup in town chat. Change the proposal here before dealing roles.");
+            }
+            self.public_log(ui);
             if self.players.iter().any(|p| p.agent.is_some()) {
                 self.agent_controls(ui);
                 if self.batch.is_some() {
@@ -435,7 +496,15 @@ impl Table {
                     if ui
                         .add_enabled(
                             !p.dead && p.agent.is_none(),
-                            Button::selectable(self.selected == i, format!("{}{status}", p.name)),
+                            Button::selectable(
+                                self.selected == i,
+                                format!(
+                                    "{}{}{status}",
+                                    p.name,
+                                    p.agent
+                                        .map_or(String::new(), |k| format!(" · {}", k.label()))
+                                ),
+                            ),
                         )
                         .clicked()
                     {
