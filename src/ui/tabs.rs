@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 struct Index {
     #[serde(default)]
     mafia: Vec<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mafia_setups: BTreeMap<u64, super::mafia::Setup>,
     ids: Vec<u64>,
     active: usize,
     next: u64,
@@ -20,7 +22,7 @@ struct Index {
 
 impl Default for Index {
     fn default() -> Self {
-        Self { mafia: vec![], ids: vec![0], active: 0, next: 1 }
+        Self { mafia: vec![], mafia_setups: BTreeMap::new(), ids: vec![0], active: 0, next: 1 }
     }
 }
 
@@ -128,7 +130,14 @@ impl Games {
         let id = self.index.ids[i];
         let tab = &mut self.tabs[i];
         if self.index.mafia.contains(&id) {
-            tab.mafia = Some(Default::default());
+            let mut table = super::mafia::Table::default();
+            if let Some(setup) = self.index.mafia_setups.get(&id) {
+                table.restore_setup(setup, &mut tab.speech);
+                if setup.speech_on {
+                    tab.set_speech(ctx, true);
+                }
+            }
+            tab.mafia = Some(table);
             return;
         }
         tab.keep_game(path(dir, "game", id));
@@ -204,6 +213,7 @@ impl Games {
                 self.tabs.remove(current);
                 let id = self.index.ids.remove(current);
                 self.index.mafia.retain(|other| *other != id);
+                self.index.mafia_setups.remove(&id);
                 current.min(self.tabs.len() - 1)
             }
             Command::Close => return Ok(()),
@@ -221,6 +231,16 @@ impl Games {
 
     fn save(&mut self) -> io::Result<()> {
         let Some(dir) = &self.folder else { return Ok(()) };
+        let active = self.index.active;
+        let tab = &self.tabs[active];
+        if let Some(table) = &tab.mafia {
+            let id = self.index.ids[active];
+            if let Some(setup) = table.setup(&tab.speech) {
+                self.index.mafia_setups.insert(id, setup);
+            } else {
+                self.index.mafia_setups.remove(&id);
+            }
+        }
         if self.saved.as_ref() != Some(&self.index) {
             crate::save::replace(&dir.join("tabs.json"), &serde_json::to_string(&self.index)?)?;
             if let Some(old) = self.saved.replace(self.index.clone()) {
@@ -421,10 +441,14 @@ mod tests {
             h.run_steps(4);
         }
         h.get_by_label("Set PIN & join");
+        h.get_by_label("Player 1 name").focus();
+        h.run_steps(2);
+        h.get_by_label("Player 1 name").type_text("River");
+        h.run_steps(3);
         assert!(h.query_by_label("File").is_none());
         drop(h);
         let h = window(dir.path().into());
-        h.get_by_label("Player 1 name");
+        assert!(h.get_by_label("Player 1 name").value().unwrap().contains("River"));
         assert!(h.query_by_label("Edit setup").is_none());
     }
 

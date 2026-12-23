@@ -17,7 +17,7 @@ Choose voices for individual players and the narrator, adjust speed and volume, 
 The first seat for each agent uses its saved voice across games. Additional seats for the same
 agent use their own seat voices. Role chats and detective reports stay silent.
 
-From the shared screen, **Ask agents to chat** requests one discussion round. **Run agent turns**
+**Ask agents to chat** requests one discussion round while you stay joined. **Run agent turns**
 requests actions for the current phase only. Both use the selected backends and model settings.
 Agents receive public game information, their own role, reports and visible chat. No engine plays Mafia.
 
@@ -28,7 +28,10 @@ During the day, discuss in town chat and vote to eliminate a player. The most vo
 and ties spare everyone. Town wins when all Mafia are out. Mafia win at parity.
 
 PINs help keep turns private among trusted players sharing a screen. Lock before handing
-over the device. Closing the tab or quitting discards the game, PINs and chat.
+over the device. Unstarted lobbies automatically restore their player names, role counts,
+agent settings and speech preferences on restart. Players join again with new PINs.
+PINs and chat stay in memory. Dealing roles or closing the tab removes the saved setup.
+Games in progress do not resume after quitting.
 
 ## Chess
 

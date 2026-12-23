@@ -86,6 +86,69 @@ impl Default for Table {
     }
 }
 
+/// Only host configuration belongs on disk. A restored lobby has no claimed seats.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Setup {
+    counts: [usize; 3],
+    players: Vec<SeatSetup>,
+    voices: Vec<Blend>,
+    pub(super) speech_on: bool,
+    speed: f32,
+    volume: f32,
+}
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct SeatSetup {
+    name: String,
+    seat: Seat,
+    style: String,
+}
+
+impl Table {
+    pub(super) fn setup(&self, speech: &Speech) -> Option<Setup> {
+        (self.phase == Phase::Lobby).then(|| Setup {
+            counts: self.counts,
+            players: self
+                .players
+                .iter()
+                .map(|p| SeatSetup {
+                    name: p.name.clone(),
+                    seat: p.seat.clone(),
+                    style: p.style.clone(),
+                })
+                .collect(),
+            voices: self.voices[..=self.players.len()].to_vec(),
+            speech_on: speech.enabled(),
+            speed: speech.speed,
+            volume: speech.volume,
+        })
+    }
+
+    pub(super) fn restore_setup(&mut self, setup: &Setup, speech: &mut Speech) {
+        if !(3..=30).contains(&setup.players.len())
+            || setup
+                .players
+                .iter()
+                .any(|p| matches!(p.seat, Seat::Engine { .. }))
+        {
+            return;
+        }
+        self.resize(setup.players.len());
+        self.counts = setup.counts.map(|count| count.min(self.players.len()));
+        for (p, saved) in self.players.iter_mut().zip(&setup.players) {
+            p.name = saved.name.clone();
+            p.seat = saved.seat.clone();
+            p.style = saved.style.clone();
+        }
+        for (voice, saved) in self.voices.iter_mut().zip(&setup.voices) {
+            if !saved.0.is_empty() {
+                voice.clone_from(saved)
+            }
+        }
+        speech.speed = setup.speed.clamp(0.7, 1.6);
+        speech.volume = setup.volume.clamp(0., 1.);
+    }
+}
+
 // As in four-player chess, only the first seat for a backend uses its saved voice.
 // Slot zero is the narrator. Display names and model choices never identify an agent.
 fn voice_owner(players: &[Player], slot: usize) -> Option<String> {
@@ -693,7 +756,7 @@ impl Table {
         if !self.error.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.error);
         }
-        ui.weak("Use a disposable PIN. Quitting clears the table.");
+        ui.weak("Setup autosaves until the deal. Use a disposable PIN.");
         self.roster(ui, available, models);
     }
     fn chat(&mut self, ui: &mut Ui) {
@@ -844,6 +907,40 @@ mod tests {
         table.players[1].seat = Seat::Human;
         assert_eq!(heard(&table, 2), table.voices[2]);
         assert_eq!(heard(&table, 3), saved);
+    }
+
+    #[test]
+    fn only_undealt_configuration_survives_restart() {
+        let mut table = Table::default();
+        table.resize(9);
+        table.counts = [2, 2, 1];
+        table.players[0].name = "River".into();
+        table.players[1].seat = Seat::Agent {
+            kind: BackendKind::Claude,
+            model: Some("custom".into()),
+            effort: Some("high".into()),
+        };
+        table.players[1].style = "Question everyone".into();
+        table.voices[1] = Blend::of("af_nova");
+        let mut speech = Speech::default();
+        speech.volume = 0.25;
+        for player in &mut table.players {
+            player.pin = "987654".into();
+        }
+        table.post(None, Some(0), "private history".into());
+        table.draft = "secret draft".into();
+        let data = serde_json::to_string(&table.setup(&speech).unwrap()).unwrap();
+        for secret in ["987654", "private history", "secret draft"] {
+            assert!(!data.contains(secret))
+        }
+        let mut restored = Table::default();
+        let mut playback = Speech::default();
+        restored.restore_setup(&serde_json::from_str(&data).unwrap(), &mut playback);
+        assert!(table.setup(&speech) == restored.setup(&playback));
+        assert!(restored.players.iter().all(|p| p.pin.is_empty()));
+        assert!(restored.seat.is_none() && restored.messages.is_empty());
+        table.start();
+        assert!(table.setup(&speech).is_none());
     }
 
     #[test]

@@ -58,6 +58,10 @@ enum Owner {
 }
 
 impl Speech {
+    pub(super) fn enabled(&self) -> bool {
+        self.on
+    }
+
     fn enable(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Handle, on: bool, cache: Option<std::path::PathBuf>) {
         self.stop();
         self.speaker = self.kokoro.clone().filter(|_| on).map(|kokoro| {
