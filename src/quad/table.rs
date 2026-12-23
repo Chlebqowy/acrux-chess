@@ -544,7 +544,9 @@ impl Table {
     }
 
     pub fn retry(&mut self) {
-        self.trouble = None;
+        if self.trouble.take().is_some() {
+            self.advance();
+        }
     }
 
     /// Puts another player on `side`, who takes over as it stands. Machines among themselves wait for a go,
@@ -1372,6 +1374,28 @@ mod tests {
         answer(&mut t, "Quiet move.\nTO GREEN: Secret?\nMOVE: b7c7");
         assert!(t.busy().is_none() && t.waiting());
         assert!(!t.log().iter().any(|l| l.text == "Secret?"));
+    }
+
+    #[test]
+    fn retry_repeats_only_the_failed_step() {
+        let mut t = table();
+        t.seats = std::array::from_fn(|_| claude());
+        t.workers = std::array::from_fn(|_| Some(Worker::mute(&t.rt)));
+        t.game.play("h2h3").unwrap();
+        t.set_stepping(true);
+        t.advance();
+        t.tick();
+        let id = t.pending.as_ref().unwrap().id;
+        t.reporter.say(id, Say::Failed("no connection".into()));
+        t.tick();
+        assert!(t.trouble().is_some());
+        t.retry();
+        t.tick();
+        assert_eq!(t.busy().unwrap().0, Side::Blue);
+        assert_ne!(t.pending.as_ref().unwrap().id, id);
+        answer(&mut t, "MOVE: b7c7");
+        assert!(t.waiting());
+        assert_eq!(t.game.turn(), Side::Yellow);
     }
 
     #[test]
