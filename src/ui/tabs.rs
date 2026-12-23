@@ -548,6 +548,68 @@ mod tests {
     }
 
     #[test]
+    fn responding_agents_arrows_render_differently_from_the_movers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        let run = |h: &mut Harness<'static, Option<Games>>, start| {
+            h.state_mut().as_mut().unwrap().tabs.last_mut().unwrap().start_quad = Some(start);
+            h.run_steps(4);
+        };
+        run(&mut h, Start::New);
+        let text = h.state().as_ref().unwrap().tabs.last().unwrap().quad.as_ref().unwrap().filed();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut table: serde_json::Value = serde_json::from_str(file["table"].as_str().unwrap()).unwrap();
+        let agent = serde_json::json!({"Agent": {"kind": "claude", "model": null, "effort": null}});
+        table["seats"] = serde_json::json!([agent, agent, agent, agent]);
+        table["moves"] = serde_json::json!(["d2d4"]);
+        table["log"] = serde_json::json!([
+            {
+                "from": "Red", "after": 1, "kind": "Comment",
+                "text": "I push d4 and develop.",
+                "ideas": [
+                    {"from": "d4", "to": "d6", "reply": false},
+                    {"from": "e1", "to": "f3", "reply": false},
+                    {"from": "b7", "to": "d7", "reply": true}
+                ]
+            },
+            {
+                "from": "Yellow", "after": 1, "kind": {"Told": ["Red"]},
+                "text": "I'll counter on the g-file and watch your d4 pawn."
+            },
+            {
+                "from": "Yellow", "after": 1, "kind": "Comment",
+                "text": "",
+                "ideas": [
+                    {"from": "g13", "to": "g10", "reply": false, "aside": true},
+                    {"from": "j14", "to": "i12", "reply": false, "aside": true},
+                    {"from": "d4", "to": "f6", "reply": true, "aside": true}
+                ]
+            },
+            {
+                "from": "Green", "after": 1, "kind": {"Told": ["Yellow"]},
+                "text": "Watch Blue's knight too."
+            },
+            {
+                "from": "Green", "after": 1, "kind": "Comment",
+                "text": "",
+                "ideas": [
+                    {"from": "n10", "to": "l9", "reply": false, "aside": true},
+                    {"from": "a5", "to": "c6", "reply": true, "aside": true}
+                ]
+            }
+        ]);
+        file["table"] = table.to_string().into();
+        run(&mut h, Start::Saved(file.to_string()));
+        h.run_steps(4);
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            h.render().unwrap().save(Path::new(&folder).join("quad-aside-arrows.png")).unwrap();
+        }
+        let ideas = h.state().as_ref().unwrap().tabs.last().unwrap().quad.as_ref().unwrap().table.ideas(1);
+        assert_eq!(ideas.iter().filter(|(_, i)| !i.aside).count(), 3);
+        assert_eq!(ideas.iter().filter(|(_, i)| i.aside).count(), 5);
+    }
+
+    #[test]
     fn a_new_tab_can_be_chosen_with_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = window(dir.path().into());

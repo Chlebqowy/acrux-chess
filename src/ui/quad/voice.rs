@@ -79,7 +79,7 @@ impl Reader {
     }
 
     fn say(&self, table: &Table, voices: &Voices, line: &Line) {
-        let spoken = line.kind != Kind::Note && table.visible(line);
+        let spoken = line.kind != Kind::Note && !line.text.is_empty() && table.visible(line);
         // A person knows what they wrote.
         let Some(from) = line.from.filter(|s| spoken && player(table, *s).is_some()) else { return };
         if let (Some(speaker), Some(heard)) = (&self.speaker, &self.heard) {

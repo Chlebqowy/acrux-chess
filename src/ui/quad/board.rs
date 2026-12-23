@@ -6,7 +6,7 @@ use crate::quad::table::{Seat, Table};
 use crate::quad::{Fall, Game, Move, Position, SIZE, Side, Square};
 use crate::review::Verdict;
 use crate::ui::art::paint_tinted;
-use crate::ui::board::{CHECK, DARK, DOT, LAST, LIGHT, MARK, PICKED, paint_mark};
+use crate::ui::board::{CHECK, DARK, DOT, LAST, LIGHT, MARK, PICKED, paint_aside, paint_mark};
 use crate::ui::effects;
 use crate::ui::look::{self, BLACK, WHITE};
 use crate::ui::review::color as verdict_color;
@@ -276,10 +276,18 @@ impl Board {
 
         let way = |from: Square, to: Square| view.knight.way(rect_of(from).center(), rect_of(to).center(), cell);
         if view.ideas {
-            for (by, idea) in table.ideas(ply) {
-                // An expected move has the colour of whoever would make it.
-                let side = position.on(idea.from).map_or(by, |m| m.side);
-                paint_mark(painter, &way(idea.from, idea.to), cell, color(side), 0.92, idea.reply);
+            let ideas = table.ideas(ply);
+            for aside in [true, false] {
+                for &(by, idea) in ideas.iter().filter(|(_, idea)| idea.aside == aside) {
+                    // An expected move has the colour of whoever would make it.
+                    let side = position.on(idea.from).map_or(by, |m| m.side);
+                    let path = way(idea.from, idea.to);
+                    if aside {
+                        paint_aside(painter, &path, cell, color(side), color(by), 0.85, idea.reply);
+                    } else {
+                        paint_mark(painter, &path, cell, color(side), 0.92, idea.reply);
+                    }
+                }
             }
         }
         if let Some(better) = note.and_then(|j| j.better) {

@@ -850,11 +850,15 @@ impl Table {
             answer.mv
         };
         let Some(tries) = tries else {
+            ideas.retain(|i| self.game.position().on(i.from).is_some_and(|m| (m.side == side) != i.reply));
+            for idea in &mut ideas {
+                idea.aside = true;
+            }
             if is_reply && self.game.end().is_some() && !self.has_human() {
                 // Post-game open remark to the host and everyone.
-                self.say(side, Kind::Told(Vec::new()), said);
+                self.say_with_ideas(side, Kind::Told(Vec::new()), said, ideas);
             } else {
-                self.say(side, Kind::Comment, said);
+                self.say_with_ideas(side, Kind::Comment, said, ideas);
             }
             for to in pending_told {
                 self.notify_recipients(side, &to);
@@ -895,8 +899,12 @@ impl Table {
     }
 
     fn say(&mut self, from: Side, kind: Kind, text: String) {
-        if !text.is_empty() {
-            self.log.push(Line { from: Some(from), after: self.game.played().len(), kind, text, ideas: Vec::new() });
+        self.say_with_ideas(from, kind, text, Vec::new());
+    }
+
+    fn say_with_ideas(&mut self, from: Side, kind: Kind, text: String, ideas: Vec<Idea>) {
+        if !text.is_empty() || !ideas.is_empty() {
+            self.log.push(Line { from: Some(from), after: self.game.played().len(), kind, text, ideas });
             self.changes += 1;
         }
     }
@@ -1268,6 +1276,37 @@ mod tests {
         answer(&mut t, "I push c7 to contest the center while watching Red.\nMOVE: b7c7");
         assert!(t.log().iter().any(|l| l.from == Some(Side::Red) && l.kind == Kind::Comment && l.text == "I claim the center with d4."));
         assert!(t.log().iter().any(|l| l.from == Some(Side::Blue) && l.kind == Kind::Comment && l.text.contains("contest the center")));
+    }
+
+    #[test]
+    fn responding_agents_keep_their_arrows_marked_as_aside() {
+        let mut t = table();
+        t.seats = std::array::from_fn(|_| claude());
+        t.workers = std::array::from_fn(|_| Some(Worker::mute(&t.rt)));
+        t.set_stepping(true);
+        t.advance();
+        t.tick();
+        // Main agent moves and shows both an own-piece arrow and an expected reply.
+        answer(&mut t, "Claiming d4.\nTO YELLOW: Ready?\nARROWS: d4d6\nREPLY: b7c7\nMOVE: d2d4");
+        // Yellow responds out of turn with arrows and no spectator text.
+        assert_eq!((t.busy().map(|(s, _)| s), t.talking()), (Some(Side::Yellow), true));
+        answer(&mut t, "TO RED: Coming to help.\nARROWS: g13g11\nREPLY: d4d5");
+        assert_eq!(t.busy().map(|(s, _)| s), Some(Side::Red));
+        answer(&mut t, "PASS");
+        let ideas: Vec<_> = t.ideas(1).into_iter().map(|(by, i)| (by, i.from.to_string(), i.to.to_string(), i.reply, i.aside)).collect();
+        assert_eq!(ideas, [
+            (Side::Red, "d4".into(), "d6".into(), false, false),
+            (Side::Red, "b7".into(), "c7".into(), true, false),
+            (Side::Yellow, "g13".into(), "g11".into(), false, true),
+            (Side::Yellow, "d4".into(), "d5".into(), true, true),
+        ]);
+        // Saving and loading keeps the distinction, and legacy saves without `aside` default to false.
+        let mut back = table();
+        back.load(&t.save()).unwrap();
+        assert_eq!(back.ideas(1), t.ideas(1));
+        let legacy = t.save().replace(r#","aside":true"#, "");
+        back.load(&legacy).unwrap();
+        assert!(back.ideas(1).iter().all(|(_, i)| !i.aside));
     }
 
     #[test]

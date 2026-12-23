@@ -579,7 +579,8 @@ impl Quad {
             let mut stepping = self.table.stepping();
             look::chip(ui, &mut stepping, "Move by move").on_hover_text("Every move waits for you");
             self.table.set_stepping(stepping);
-            look::chip(ui, &mut self.view.ideas, "Idea arrows").on_hover_text("Solid: what the players are aiming at. Dashed: what they expect from others");
+            look::chip(ui, &mut self.view.ideas, "Idea arrows")
+                .on_hover_text("Bold: mover's plan (dashed for expected moves). Slim with dot: responding players (dotted for others' moves)");
             let mut loose = !self.table.checked();
             look::chip(ui, &mut loose, "Allow illegal moves")
                 .on_hover_text("Moves aren't checked: a piece goes wherever its player says. The agents aren't told");

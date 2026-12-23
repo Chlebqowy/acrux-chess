@@ -492,6 +492,96 @@ pub(super) fn paint_mark(painter: &Painter, way: &[Pos2], cell: f32, color: Colo
     }
 }
 
+/// A lighter arrow for an agent speaking out of turn: a slim stroked path (or dots for expected moves),
+/// an open chevron head, and a dot at the tail in the speaker's own colour.
+pub(super) fn paint_aside(painter: &Painter, way: &[Pos2], cell: f32, color: Color32, speaker: Color32, opacity: f32, dotted: bool) {
+    let (Some(&from), Some(&to)) = (way.first(), way.last()) else { return };
+    let mut painter = painter.clone();
+    painter.multiply_opacity(opacity);
+    let edge = (cell * EDGE).max(1.0);
+    let inner = (cell * 0.062).max(1.5);
+    let halo = inner + edge * 2.0;
+    let tail_dot = (cell * 0.11).max(2.5);
+    if from == to {
+        let radius = cell * 0.34;
+        painter.circle_stroke(from, radius, Stroke::new(halo, OUTLINE));
+        painter.circle_stroke(from, radius, Stroke::new(inner, color));
+        let badge = from + vec2(radius * 0.7, -radius * 0.7);
+        painter.circle_filled(badge, tail_dot + edge, OUTLINE);
+        painter.circle_filled(badge, tail_dot, speaker);
+        return;
+    }
+    let dirs = ways(way);
+    let first = dirs[0];
+    let last = dirs[dirs.len() - 1];
+    let start = from + first * cell * 0.32;
+    let mut path = Vec::with_capacity(way.len());
+    path.push(start);
+    path.extend_from_slice(&way[1..]);
+    let side = last.rot90() * (cell * 0.20);
+    let back = to - last * (cell * 0.28);
+    let (left, right) = (back + side, back - side);
+
+    let stroke_chevron = |width: f32, tint: Color32| {
+        let stroke = Stroke::new(width, tint);
+        let cap = width / 2.0;
+        painter.line_segment([left, to], stroke);
+        painter.line_segment([right, to], stroke);
+        for p in [left, to, right] {
+            painter.circle_filled(p, cap, tint);
+        }
+    };
+
+    if dotted {
+        let radius = (cell * 0.052).max(1.4);
+        let step = (cell * 0.26).max(6.0);
+        let mut dots = Vec::new();
+        for (n, seg) in path.windows(2).enumerate() {
+            let (a, b) = (seg[0], seg[1]);
+            let len = (b - a).length();
+            let dir = dirs[n];
+            let begin = if n == 0 { tail_dot + radius + cell * 0.11 } else { 0.0 };
+            let end = if n + 1 == dirs.len() { (len - cell * 0.24).max(begin) } else { len };
+            let span = end - begin;
+            if span >= 0.0 {
+                let count = (span / step).floor() as usize;
+                let gap = if count > 0 { span / count as f32 } else { 0.0 };
+                for k in 0..=count {
+                    let pos = a + dir * (begin + gap * k as f32);
+                    if dots.last().is_none_or(|prev: &Pos2| prev.distance(pos) > radius * 2.0) {
+                        dots.push(pos);
+                    }
+                }
+            }
+        }
+        for &dot in &dots {
+            painter.circle_filled(dot, radius + edge, OUTLINE);
+        }
+        stroke_chevron(halo, OUTLINE);
+        for &dot in &dots {
+            painter.circle_filled(dot, radius, color);
+        }
+        stroke_chevron(inner, color);
+    } else {
+        let stroke_path = |width: f32, tint: Color32| {
+            let stroke = Stroke::new(width, tint);
+            let cap = width / 2.0;
+            for seg in path.windows(2) {
+                painter.line_segment([seg[0], seg[1]], stroke);
+            }
+            for &p in &path {
+                painter.circle_filled(p, cap, tint);
+            }
+        };
+        stroke_path(halo, OUTLINE);
+        stroke_chevron(halo, OUTLINE);
+        stroke_path(inner, color);
+        stroke_chevron(inner, color);
+    }
+    painter.circle_filled(start, tail_dot + edge, OUTLINE);
+    painter.circle_filled(start, tail_dot, speaker);
+}
+
 fn paint_shape(painter: &Painter, shape: Vec<Pos2>, color: Color32, line: Stroke) {
     let mut fill = Mesh::default();
     for point in &shape {
