@@ -14,7 +14,7 @@ struct Index {
     #[serde(default)]
     mafia: Vec<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    mafia_setups: BTreeMap<u64, super::mafia::Setup>,
+    mafia_setups: BTreeMap<u64, super::mafia::Saved>,
     ids: Vec<u64>,
     active: usize,
     next: u64,
@@ -132,8 +132,7 @@ impl Games {
         if self.index.mafia.contains(&id) {
             let mut table = super::mafia::Table::default();
             if let Some(setup) = self.index.mafia_setups.get(&id) {
-                table.restore_setup(setup, &mut tab.speech);
-                if setup.speech_on {
+                if table.restore_saved(setup, &mut tab.speech, dir, id) {
                     tab.set_speech(ctx, true);
                 }
             }
@@ -232,14 +231,10 @@ impl Games {
     fn save(&mut self) -> io::Result<()> {
         let Some(dir) = &self.folder else { return Ok(()) };
         let active = self.index.active;
-        let tab = &self.tabs[active];
-        if let Some(table) = &tab.mafia {
+        let tab = &mut self.tabs[active];
+        if let Some(table) = &mut tab.mafia {
             let id = self.index.ids[active];
-            if let Some(setup) = table.setup(&tab.speech) {
-                self.index.mafia_setups.insert(id, setup);
-            } else {
-                self.index.mafia_setups.remove(&id);
-            }
+            table.checkpoint(&tab.speech, dir, id, &mut self.index.mafia_setups)?;
         }
         if self.saved.as_ref() != Some(&self.index) {
             crate::save::replace(&dir.join("tabs.json"), &serde_json::to_string(&self.index)?)?;
@@ -384,6 +379,7 @@ impl Games {
         ui.push_id(("game", self.index.ids[i]), |ui| {
             let app = &mut self.tabs[i];
             if let Some(table) = &mut app.mafia {
+                if let Some(message) = &app.message { ui.colored_label(ui.visuals().warn_fg_color, message); }
                 app.table.receive_reports();
                 table.tick(ui.ctx(), app.table.runtime());
                 table.show(ui, &app.agents, &app.table, &mut app.speech);

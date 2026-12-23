@@ -203,6 +203,7 @@ dependencies = [
  "pulp",
  "resvg",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

@@ -27,11 +27,15 @@ chat. Everyone takes a turn, including villagers who choose **Skip & pass**.
 During the day, discuss in town chat and vote to eliminate a player. The most votes win
 and ties spare everyone. Town wins when all Mafia are out. Mafia win at parity.
 
-PINs help keep turns private among trusted players sharing a screen. Lock before handing
-over the device. Unstarted lobbies automatically restore their player names, role counts,
-agent settings and speech preferences on restart. In shared games, players join again with new PINs.
-PINs and chat stay in memory. Dealing roles or closing the tab removes the saved setup.
-Games in progress do not resume after quitting.
+Mafia autosaves locally. Before the deal, restarting restores the lobby settings and
+players join again with new PINs. After the deal, restarting restores the round, roles,
+submitted actions, reports and chat. Shared seats reopen locked with their original PINs.
+Use **Run agent turns** to finish interrupted turns. Closing the tab discards its save.
+
+The roster hides who has submitted, and the game doesn't name the agent taking a turn.
+Use **Lock & pass** before handing over the device. Use disposable PINs among trusted players.
+Dealt games are encrypted in `tabs.json` with a separate local `mafia.key`. Keep both files
+together when moving a game. Anyone with access to both can recover the game and PINs.
 
 ## Chess
 

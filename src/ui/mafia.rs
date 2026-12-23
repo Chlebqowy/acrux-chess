@@ -1,5 +1,7 @@
 //! Shared-device Mafia. Only the unlocked seat can read its role or act.
 mod agents;
+mod persistence;
+pub(super) use persistence::Saved;
 use super::speech::Speech;
 use super::{art::paint_player, look};
 use crate::player::Seat;
@@ -10,6 +12,7 @@ use egui::{RichText, Stroke, vec2};
 use egui::{ScrollArea, TextEdit, Ui};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Role {
     #[default]
     Villager,
@@ -19,10 +22,12 @@ enum Role {
 }
 
 #[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Player {
     name: String,
     seat: Seat,
     style: String,
+    #[serde(skip)]
     worker: Option<crate::player::Worker>,
     pin: String,
     role: Role,
@@ -33,6 +38,7 @@ struct Player {
 }
 
 #[derive(Default, PartialEq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Phase {
     #[default]
     Lobby,
@@ -41,9 +47,15 @@ enum Phase {
     Over,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Table {
+    #[serde(skip)]
     setup_changed: bool,
+    #[serde(skip)]
+    checkpoint: persistence::Checkpoint,
+    #[serde(skip)]
     batch: Option<agents::Batch>,
+    #[serde(skip)]
     session: u64,
     players: Vec<Player>,
     counts: [usize; 3],
@@ -52,12 +64,19 @@ pub(super) struct Table {
     messages: Vec<(Option<Role>, String)>,
     // Voice zero narrates announcements. Player i uses voice i + 1.
     voices: Vec<Blend>,
+    #[serde(skip)]
     pending_speech: Vec<(usize, usize)>,
+    #[serde(skip)]
     seat: Option<usize>,
+    #[serde(skip)]
     selected: usize,
+    #[serde(skip)]
     pin: String,
+    #[serde(skip)]
     error: String,
+    #[serde(skip)]
     private: bool,
+    #[serde(skip)]
     draft: String,
 }
 
@@ -65,6 +84,7 @@ impl Default for Table {
     fn default() -> Self {
         let mut t = Self {
             setup_changed: false,
+            checkpoint: Default::default(),
             batch: None,
             session: 0,
             players: vec![],
@@ -86,7 +106,7 @@ impl Default for Table {
     }
 }
 
-/// Only host configuration belongs on disk. A restored lobby has no claimed seats.
+/// Before the deal only host configuration belongs on disk. A restored lobby has no claimed seats.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Setup {
     counts: [usize; 3],
@@ -469,6 +489,10 @@ impl Table {
         speech: &mut Speech,
     ) {
         self.sync_human();
+        if self.checkpoint.blocked {
+            ui.label("Could not unlock this Mafia save. Restore the original mafia.key and restart, or close this tab to discard the game.");
+            return;
+        }
         let over = self.phase == Phase::Over;
         super::side_panel("mafia-side", ui, |ui| {
             let title = match self.phase {
@@ -710,7 +734,7 @@ impl Table {
             if !self.error.is_empty() {
                 ui.colored_label(ui.visuals().warn_fg_color, &self.error);
             }
-            ui.weak("Quitting clears the table.");
+            ui.weak("Game autosaves. Close this tab to discard it.");
             self.player_cards(ui);
         }
     }
@@ -810,9 +834,9 @@ impl Table {
             ui.colored_label(ui.visuals().warn_fg_color, &self.error);
         }
         ui.weak(if self.sole_human().is_some() {
-            "Setup autosaves until the deal. One human needs no PIN."
+            "Game autosaves locally. One human needs no PIN."
         } else {
-            "Setup autosaves until the deal. Use a disposable PIN."
+            "Game autosaves locally. Use a disposable PIN."
         });
         self.roster(ui, available, models);
         self.sync_human();
@@ -978,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn only_undealt_configuration_survives_restart() {
+    fn lobby_save_excludes_secrets() {
         let mut table = Table::default();
         table.resize(9);
         table.counts = [2, 2, 1];
