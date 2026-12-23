@@ -1,9 +1,9 @@
 //! Drives the window headless. `SHOTS=<folder>` also saves pictures of it.
 
 use acrux::orbit::backend::BackendKind;
-use acrux_chess::game::{Game, Special};
-use acrux_chess::player::Seat;
-use acrux_chess::ui::ChessApp;
+use acrux_games::game::{Game, Special};
+use acrux_games::player::Seat;
+use acrux_games::ui::ChessApp;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -168,7 +168,7 @@ fn shows_material() {
 /// Runs the real engine if there is one on this computer.
 #[test]
 fn reviews_a_finished_game() {
-    let engines = acrux_chess::player::engine::discover();
+    let engines = acrux_games::player::engine::discover();
     if engines.is_empty() {
         eprintln!("skipped: no engine installed");
         return;
@@ -217,7 +217,7 @@ fn reviews_a_finished_game() {
         std::thread::sleep(std::time::Duration::from_millis(50));
         h.run_steps(1);
     }
-    use acrux_chess::review::Verdict;
+    use acrux_games::review::Verdict;
     use cozy_chess::Color::{Black, White};
     h.run_steps(5);
     h.get_by_label("Blunder: White 0, Black 1");
@@ -250,7 +250,7 @@ fn reviews_a_finished_game() {
 
 #[test]
 fn an_engine_and_an_agent_start_with_one_button() {
-    let engine = acrux_chess::player::engine::Found { name: "Missing".into(), path: "/nonexistent".into() };
+    let engine = acrux_games::player::engine::Found { name: "Missing".into(), path: "/nonexistent".into() };
     let mut h = Harness::builder().with_size([1080.0, 740.0]).build_ui_state(
         move |ui, app: &mut Option<ChessApp>| {
             app.get_or_insert_with(|| {
@@ -284,7 +284,7 @@ fn an_engine_and_an_agent_start_with_one_button() {
 /// Two real engines, one click per move, with the live review beside the board.
 #[test]
 fn stepping_with_a_live_review() {
-    let engines = acrux_chess::player::engine::discover();
+    let engines = acrux_games::player::engine::discover();
     let Some(first) = engines.first().cloned() else {
         eprintln!("skipped: no engine installed");
         return;
@@ -327,7 +327,7 @@ fn stepping_with_a_live_review() {
     wait(&mut h, &|app| app.review.as_ref().is_some_and(|r| r.positions.len() == 6 && r.done()));
     h.run_steps(20);
     let judged = h.state().as_ref().unwrap().review.as_ref().unwrap().judged[4].clone().unwrap();
-    assert_eq!(judged.verdict, acrux_chess::review::Verdict::Illegal);
+    assert_eq!(judged.verdict, acrux_games::review::Verdict::Illegal);
     shot(&mut h, "live");
     // A takeback starts the review over; the full screen opens and closes without ending it.
     click(&mut h, &["Take back"]);
@@ -389,7 +389,7 @@ fn an_unfinished_game_survives_closing_the_window() {
 
 #[test]
 fn knights_arrows_are_a_setting() {
-    use acrux_chess::ui::board::Knight;
+    use acrux_games::ui::board::Knight;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let knight = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().board.knight;
@@ -461,7 +461,7 @@ fn shows_all_the_material() {
     shot(&mut h, "material-all");
 }
 
-fn workshop<'a>(h: &'a Harness<'_, Option<ChessApp>>) -> &'a acrux_chess::ui::workshop::Workshop {
+fn workshop<'a>(h: &'a Harness<'_, Option<ChessApp>>) -> &'a acrux_games::ui::workshop::Workshop {
     &h.state().as_ref().unwrap().workshop
 }
 
@@ -607,8 +607,8 @@ fn checkers_come_in_pairs_and_jump() {
 
 #[test]
 fn blended_voices_are_kept() {
-    use acrux_chess::save::Settings;
-    use acrux_chess::speech::Blend;
+    use acrux_games::save::Settings;
+    use acrux_games::speech::Blend;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let mut wanted = Settings::default();
@@ -644,7 +644,7 @@ fn offers_to_install_an_engine_for_fairy_pieces() {
 /// With the real voices, if Kokoro is installed.
 #[test]
 fn changes_voices_in_the_menu() {
-    if acrux_chess::speech::discover().is_none() {
+    if acrux_games::speech::discover().is_none() {
         eprintln!("skipped: no Kokoro installed");
         return;
     }
@@ -773,7 +773,7 @@ fn spectator_selects_a_recipient() {
     click(&mut h, &["Send"]);
     h.get_by_label("To Black · Why that opening?");
     let log = h.state().as_ref().unwrap().table.log();
-    assert!(matches!(log[0].kind, acrux_chess::table::EntryKind::Direct { to: cozy_chess::Color::Black, heard: false }));
+    assert!(matches!(log[0].kind, acrux_games::table::EntryKind::Direct { to: cozy_chess::Color::Black, heard: false }));
     shot(&mut h, "spectator-direct");
 }
 
@@ -809,7 +809,7 @@ fn pieces_slide_to_their_squares() {
 
 #[test]
 fn check_and_game_end_effects_settle() {
-    use acrux_chess::{game::Outcome, ui::board::BoardView};
+    use acrux_games::{game::Outcome, ui::board::BoardView};
     let winner = cozy_chess::Color::White;
     for (mv, outcome, name) in [
         ("g6h6", None, "check.png"),
@@ -822,7 +822,7 @@ fn check_and_game_end_effects_settle() {
         let mut h = Harness::builder().with_size([640.0, 640.0]).with_step_dt(0.05).build_ui_state(
             move |ui, (view, game): &mut (BoardView, Game)| {
                 if !std::mem::replace(&mut fonts, true) {
-                    return acrux_chess::ui::look::install(ui.ctx());
+                    return acrux_games::ui::look::install(ui.ctx());
                 }
                 view.show(ui, game, false);
             },
@@ -849,7 +849,7 @@ fn check_and_game_end_effects_settle() {
 
 #[test]
 fn move_effects_run_after_the_slide() {
-    use acrux_chess::{review::Verdict, ui::board::BoardView};
+    use acrux_games::{review::Verdict, ui::board::BoardView};
     for (verdict, seconds) in [
         (Verdict::Great, 0.85), (Verdict::Brilliant, 1.9), (Verdict::Best, 0.3), (Verdict::Inaccuracy, 0.3),
         (Verdict::Good, 0.18), (Verdict::Excellent, 0.18),
@@ -861,7 +861,7 @@ fn move_effects_run_after_the_slide() {
             move |ui, view: &mut BoardView| {
                 if !std::mem::replace(&mut fonts, true) {
                     // They are there from the next frame on.
-                    return acrux_chess::ui::look::install(ui.ctx());
+                    return acrux_games::ui::look::install(ui.ctx());
                 }
                 view.notes.badge = (!game.moves().is_empty() && verdict != Verdict::Illegal).then_some((cozy_chess::Square::F7, verdict));
                 view.show(ui, &game, false);
@@ -898,7 +898,7 @@ fn move_effects_run_after_the_slide() {
 
 #[test]
 fn an_agent_keeps_its_voice() {
-    use acrux_chess::save::Settings;
+    use acrux_games::save::Settings;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let (local, codex) = (Seat::agent(BackendKind::Local), Seat::agent(BackendKind::Codex));
@@ -926,7 +926,7 @@ fn an_agent_keeps_its_voice() {
 
 #[test]
 fn a_saved_game_is_gone_through_by_hand() {
-    use acrux_chess::pgn;
+    use acrux_games::pgn;
     let text = "[White \"Claude Code (opus)\"]\n[Black \"Stockfish 17.1\"]\n[Result \"*\"]\n\n\
         {[%eval 0.3]} {Host: Play boldly!} 1. e4 {[%eval 0.35] Rating: Book.} {[%cal Gg1f3,Ye7e5] White: I take the centre and eye f3.} \
         {White to Black: Good luck!} 1... e5 {[%eval 0.3] Rating: Best.} {Black: Solid.} \
@@ -971,7 +971,7 @@ fn a_saved_game_is_gone_through_by_hand() {
 
 #[test]
 fn spectator_can_choose_commentary_and_a_player_to_explain() {
-    use acrux_chess::table::Commentary;
+    use acrux_games::table::Commentary;
     let agent = Seat::agent(BackendKind::Local);
     let mut h = window(agent.clone(), agent);
     let app = h.state_mut().as_mut().unwrap();
@@ -1052,7 +1052,7 @@ fn a_slash_in_the_chat_opens_no_note() {
 
 #[test]
 fn the_history_shows_nothing_that_came_later() {
-    use acrux_chess::pgn;
+    use acrux_games::pgn;
     let mut h = window(Seat::Human, Seat::Human);
     click(&mut h, &["e2 White pawn", "e4", "e7 Black pawn", "e5", "g1 White knight", "f3"]);
     let ply = |h: &Harness<'_, Option<ChessApp>>| h.state().as_ref().unwrap().replayed().map(|r| r.review.ply);

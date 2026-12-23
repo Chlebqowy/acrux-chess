@@ -85,7 +85,7 @@ pub fn briefing(scene: &Scene, engine: bool) -> String {
     } else {
         format!("You are playing four-player chess, {mode_name}, as {me}. ")
     };
-    let _ = write!(out, "Acrux Chess keeps the board and passes moves and messages between the players: {}.\n\n{rules}{TALK}\n", list.join(", "));
+    let _ = write!(out, "Acrux Games keeps the board and passes moves and messages between the players: {}.\n\n{rules}{TALK}\n", list.join(", "));
     out += if engine {
         "How to answer:\n\
          - ALLY: <colour> makes the engine treat that player as a partner from now on: it spares that player's pieces, protects them and \

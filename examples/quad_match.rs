@@ -17,8 +17,8 @@
 //! Every opening is played six times, once for each way to give two seats to each style. A game counts four
 //! times: each player of one style against each of the other, by points.
 
-use acrux_chess::quad::search::{Engine, Style};
-use acrux_chess::quad::{Fall, Game, Side};
+use acrux_games::quad::search::{Engine, Style};
+use acrux_games::quad::{Fall, Game, Side};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
@@ -55,7 +55,7 @@ impl Tetrarch {
 
     fn think(&mut self, game: &Game, time: Duration) -> String {
         // It lets a side whose king was taken play on, so from there on it is told the position instead.
-        let taken = |p: &acrux_chess::quad::Played| p.effects.fell.iter().any(|(_, why)| matches!(why, Fall::Taken { .. }));
+        let taken = |p: &acrux_games::quad::Played| p.effects.fell.iter().any(|(_, why)| matches!(why, Fall::Taken { .. }));
         let from = game.played().iter().rposition(taken).map_or(0, |n| n + 1);
         let start = if from == 0 { "startpos modern".to_owned() } else { format!("fen4 {}", game.positions()[from].fen4()) };
         let moves: Vec<_> = game.played()[from..]

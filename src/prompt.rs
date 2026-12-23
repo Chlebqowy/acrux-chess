@@ -95,7 +95,7 @@ pub fn briefing(me: Color, opponent: &str, chats: bool, checked: bool, chat: &[C
         ""
     };
     let mut out = format!(
-        "You are playing a game of chess as {} against {opponent}. Acrux Chess keeps the board and passes \
+        "You are playing a game of chess as {} against {opponent}. Acrux Games keeps the board and passes \
          the moves between the players.\n\n\
          How to answer when asked for a move:\n\
          - End with one line of exactly this form: MOVE: <move>\n\

@@ -1,4 +1,4 @@
-//! Acrux Chess: people, coding agents and UCI engines at one chess board.
+//! Acrux Games: people, coding agents and UCI engines at one chess board.
 //!
 //! * [`game`]: the rules. Every move goes through `Game::play`.
 //! * [`pgn`]: games as files, with comments and ratings.

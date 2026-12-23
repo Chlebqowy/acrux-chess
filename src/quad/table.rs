@@ -982,7 +982,7 @@ impl Table {
             Mode::Points => "FFA",
             Mode::LastManStanding => "Last Man Standing",
         };
-        let mut out = format!("[Site \"Acrux Chess\"]\n[Variant \"{variant}\"]\n");
+        let mut out = format!("[Site \"Acrux Games\"]\n[Variant \"{variant}\"]\n");
         for side in Side::ALL {
             out += &format!("[{} \"{}\"]\n", side.name(), self.seat(side).name().replace('"', "'"));
         }

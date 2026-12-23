@@ -555,7 +555,7 @@ impl Game {
         let tag = |name: &str, value: &str| {
             format!("[{name} \"{}\"]\n", value.replace(['\n', '\r'], " ").replace('\\', "\\\\").replace('"', "\\\""))
         };
-        let roster = [("Event", "Acrux Chess"), ("Site", "?"), ("Date", "????.??.??"), ("Round", "?"), ("White", white), ("Black", black), ("Result", result)];
+        let roster = [("Event", "Acrux Games"), ("Site", "?"), ("Date", "????.??.??"), ("Round", "?"), ("White", white), ("Black", black), ("Result", result)];
         let mut out: String = roster.iter().map(|(name, value)| tag(name, value)).collect();
         out.extend(more.iter().map(|(name, value)| tag(name, value)));
         if !self.is_standard_start() {

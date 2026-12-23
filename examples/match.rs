@@ -8,9 +8,9 @@
 //! `engine` (the first one found, or `engine:fairy` by a part of its name) or `me=e2e4,g1f3` (scripted moves for a person).
 
 use acrux::orbit::backend::BackendKind;
-use acrux_chess::game::Game;
-use acrux_chess::player::{Seat, engine};
-use acrux_chess::table::{Table, Voice};
+use acrux_games::game::Game;
+use acrux_games::player::{Seat, engine};
+use acrux_games::table::{Table, Voice};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,7 +58,7 @@ fn main() {
         table.new_game(Game::from_fen(&fen).unwrap());
     }
     if let Some(name) = setup {
-        let library = acrux_chess::library::Library::load(&acrux_chess::save::state_dir().unwrap().join("fairy.json")).unwrap();
+        let library = acrux_games::library::Library::load(&acrux_games::save::state_dir().unwrap().join("fairy.json")).unwrap();
         let setup = library.setups.iter().find(|s| s.name == name).expect("no such set-up");
         table.new_game(library.start(&setup.fen).unwrap());
     }

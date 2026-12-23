@@ -4,10 +4,10 @@
 //!
 //! Without them it takes the first tab's, in the app's own folder. Both are only read.
 
-use acrux_chess::player::Seat;
-use acrux_chess::save::state_dir;
-use acrux_chess::speech::{discover, render};
-use acrux_chess::ui::ChessApp;
+use acrux_games::player::Seat;
+use acrux_games::save::state_dir;
+use acrux_games::speech::{discover, render};
+use acrux_games::ui::ChessApp;
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {

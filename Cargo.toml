@@ -1,9 +1,9 @@
 [package]
-name = "acrux-chess"
+name = "acrux-games"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "A chess board where people, coding agents and UCI engines play each other"
+description = "Chess and Mafia for desktop"
 license = "MIT"
 publish = false
 

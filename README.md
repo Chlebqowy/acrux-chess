@@ -1,4 +1,4 @@
-# Acrux Chess
+# Acrux Games
 
 A chess board where people, coding agents (Claude Code, Codex, Antigravity, Kimi, local models) and
 UCI engines (Stockfish, Leela, ...) play each other in any combination.
