@@ -34,6 +34,11 @@ const OUT: Color32 = Color32::from_rgb(0x80, 0x83, 0x8a);
 const PAUSE: f64 = 1.0;
 /// The card at the end comes after a moment.
 const DELAY: f64 = 0.9;
+/// Default and minimum widths of the left chat sidebar.
+const CHAT_WIDTH: f32 = 270.0;
+const CHAT_MIN: f32 = 250.0;
+/// Minimum space kept for the board when expanding the chat sidebar.
+const BOARD_MIN: f32 = 260.0;
 
 fn color(side: Side) -> Color32 {
     match side {
@@ -61,12 +66,22 @@ struct View {
     live: bool,
     ideas: bool,
     chat: bool,
+    chat_width: f32,
     voices: voice::Voices,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { near: Side::Red, knight: Knight::default(), snap: false, live: false, ideas: true, chat: true, voices: voice::Voices::default() }
+        Self {
+            near: Side::Red,
+            knight: Knight::default(),
+            snap: false,
+            live: false,
+            ideas: true,
+            chat: true,
+            chat_width: CHAT_WIDTH,
+            voices: voice::Voices::default(),
+        }
     }
 }
 
@@ -145,6 +160,9 @@ impl Quad {
         let filing: Filing = serde_json::from_str(text).map_err(|e| e.to_string())?;
         self.table.load(&filing.table)?;
         self.view = filing.view;
+        if !self.view.chat_width.is_finite() || self.view.chat_width < CHAT_MIN {
+            self.view.chat_width = CHAT_WIDTH;
+        }
         self.view.voices.mend();
         self.styles = Side::ALL.map(|s| self.table.style(s).to_owned());
         self.board.jump(self.table.game().played().len());
@@ -176,16 +194,34 @@ impl Quad {
         self.board.marks()
     }
 
+    #[cfg(test)]
+    pub(super) fn chat_width(&self) -> f32 {
+        self.view.chat_width
+    }
+
     pub(super) fn show(&mut self, ui: &mut Ui, app: &mut ChessApp) {
         self.follow(ui, app);
         if self.fullscreen {
             CentralPanel::default().frame(backdrop()).show(ui, |ui| self.chat(ui));
         } else {
             let frame = Frame::new().fill(look::PANEL).inner_margin(Margin::same(12));
-            let panel = |panel: Panel, width: f32| panel.exact_size(width).resizable(false).show_separator_line(false).frame(frame);
-            panel(Panel::right("quad-side"), 350.0).show(ui, |ui| inside(ui, |ui| self.side(ui, app)));
+            Panel::right("quad-side")
+                .exact_size(350.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(frame)
+                .show(ui, |ui| inside(ui, |ui| self.side(ui, app)));
             if self.view.chat {
-                panel(Panel::left("quad-chat"), 270.0).show(ui, |ui| inside(ui, |ui| self.chat(ui)));
+                let max = (ui.available_width() - BOARD_MIN).max(CHAT_MIN);
+                let initial = self.view.chat_width.clamp(CHAT_MIN, max);
+                let panel = Panel::left("quad-chat")
+                    .default_size(initial)
+                    .size_range(CHAT_MIN..=max)
+                    .resizable(true)
+                    .show_separator_line(true)
+                    .frame(frame)
+                    .show(ui, |ui| inside(ui, |ui| self.chat(ui)));
+                self.view.chat_width = panel.response.rect.width().round();
             }
             CentralPanel::default().frame(backdrop()).show(ui, |ui| self.middle(ui));
         }

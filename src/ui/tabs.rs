@@ -610,6 +610,42 @@ mod tests {
     }
 
     #[test]
+    fn left_sidebar_in_four_player_mode_can_be_expanded_and_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        for label in ["+ New tab", "Four players"] {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+        }
+        let width = |h: &Harness<'static, Option<Games>>| h.state().as_ref().unwrap().tabs[1].quad.as_ref().unwrap().chat_width();
+        assert_eq!(width(&h), 270.0);
+        // Drag the right edge of the left chat panel wider.
+        let button = egui::PointerButton::Primary;
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        let start = egui::pos2(270.0, 300.0);
+        let end = egui::pos2(420.0, 300.0);
+        for event in [
+            egui::Event::PointerMoved(start),
+            press(start, true),
+            egui::Event::PointerMoved(start.lerp(end, 0.5)),
+            egui::Event::PointerMoved(end),
+            press(end, false),
+        ] {
+            h.event(event);
+            h.run_steps(2);
+        }
+        h.run_steps(3);
+        let expanded = width(&h);
+        assert!((expanded - 420.0).abs() <= 16.0, "expected ~420px, got {expanded}");
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            h.render().unwrap().save(Path::new(&folder).join("quad-expanded-chat.png")).unwrap();
+        }
+        drop(h);
+        let h = window(dir.path().into());
+        assert_eq!(width(&h), expanded);
+    }
+
+    #[test]
     fn a_new_tab_can_be_chosen_with_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = window(dir.path().into());
