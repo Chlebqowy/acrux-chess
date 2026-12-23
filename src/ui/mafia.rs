@@ -575,10 +575,8 @@ impl Table {
                                 "Out".into()
                             } else if self.seat == Some(i) {
                                 format!("{:?}", p.role)
-                            } else if p.ready {
-                                "Submitted".into()
                             } else {
-                                "Waiting".into()
+                                "Alive".into()
                             };
                             ui.weak(format!(
                                 "{}  ·  {status}",
@@ -1082,6 +1080,7 @@ mod tests {
         h.get_by_label("Ask agents to chat").click();
         h.run_steps(3);
         h.get_by_label("Send");
+        h.get_by_label("Agents are thinking…");
         h.get_by_label("Stop agents").click();
         h.run_steps(3);
         h.get_by_label("Lock & pass").click();

@@ -155,7 +155,7 @@ impl Table {
 
     pub(super) fn agent_controls(&mut self, ui: &mut Ui) {
         if let Some(batch) = &self.batch {
-            ui.label(format!("Waiting for {}…", self.players[batch.next].name));
+            ui.label("Agents are thinking…");
             if ui.button("Stop agents").clicked() {
                 self.players[batch.next].worker = None;
                 self.batch = None;
