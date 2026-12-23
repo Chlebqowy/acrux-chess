@@ -10,6 +10,33 @@ pub(super) struct Batch {
 }
 
 impl Table {
+    fn default_agent_name(&mut self, i: usize) {
+        let p = &self.players[i];
+        let Seat::Agent { kind, model, .. } = &p.seat else {
+            return;
+        };
+        if !p.model_name && !p.name.trim().is_empty() && p.name != format!("Player {}", i + 1) {
+            return;
+        }
+        let base = model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(kind.label());
+        let mut name = base.to_owned();
+        let mut suffix = 2;
+        while self
+            .players
+            .iter()
+            .enumerate()
+            .any(|(j, q)| j != i && q.name.trim().eq_ignore_ascii_case(&name))
+        {
+            name = format!("{base} {suffix}");
+            suffix += 1;
+        }
+        self.players[i].name = name;
+        self.players[i].model_name = true;
+    }
+
     pub(super) fn roster(
         &mut self,
         ui: &mut Ui,
@@ -29,6 +56,7 @@ impl Table {
                 egui::Color32::TRANSPARENT
             };
             let mut select = false;
+            let mut editing = false;
             look::card().stroke(Stroke::new(1.5, edge)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -52,6 +80,10 @@ impl Table {
                                         .char_limit(32)
                                         .desired_width(f32::INFINITY),
                                 );
+                                editing = field.has_focus();
+                                if field.changed() {
+                                    p.model_name = false;
+                                }
                                 field.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::Role::TextInput,
@@ -122,11 +154,18 @@ impl Table {
                 );
             });
             if human != (p.seat == Seat::Human) {
+                if p.seat == Seat::Human && p.model_name {
+                    p.name = label;
+                    p.model_name = false;
+                }
                 p.pin.clear();
                 p.style.clear();
                 if self.selected == i {
                     self.lock();
                 }
+            }
+            if !editing {
+                self.default_agent_name(i);
             }
             if select && self.players[i].seat == Seat::Human && self.selected != i {
                 self.selected = i;
@@ -343,6 +382,28 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unnamed_agents_follow_models_without_overwriting_names() {
+        let mut t = Table::default();
+        for i in 0..3 {
+            t.players[i].seat = Seat::Agent {
+                kind: BackendKind::Claude,
+                model: Some("model-a".into()),
+                effort: None,
+            };
+        }
+        t.players[1].name.clear();
+        t.players[2].name = "Robin".into();
+        for i in 0..3 {
+            t.default_agent_name(i);
+        }
+        assert_eq!(t.players[0].name, "model-a");
+        assert_eq!(t.players[1].name, "model-a 2");
+        assert_eq!(t.players[2].name, "Robin");
+        t.players[0].seat = Seat::agent(BackendKind::Claude);
+        t.default_agent_name(0);
+        assert_eq!(t.players[0].name, BackendKind::Claude.label());
+    }
     #[test]
     fn submission_runs_only_outstanding_agents_in_this_phase() {
         let mut t = Table::default();

@@ -7,7 +7,7 @@ Play Mafia with friends on one device or play chess with people, coding agents a
 Choose **+ New tab → Mafia** to enter the lobby. Use the sidebar to choose 3–30 players and set the number of Mafia members,
 doctors and detectives. Remaining seats are villagers. Mafia must start in the minority.
 Changes to the counts appear in chat automatically. Each card pairs the player menu with
-a name field for humans or a model selector for agents. Name each agent above its model selector. Agents introduce themselves by name in lobby chat and have effort and playstyle settings.
+a name field for humans or a model selector for agents. Unnamed agents use their model or backend name. Edit the field above the model selector to give an agent a custom name. Agents introduce themselves by name in lobby chat and have effort and playstyle settings.
 With one human, you join automatically and stay signed in across turns without a PIN.
 With multiple humans, click a seat’s player number to claim it with a disposable PIN.
 Choose **Lock & pass** before handing over the device. Once everyone has joined, deal the roles.

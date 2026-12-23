@@ -23,6 +23,8 @@ enum Role {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Player {
     name: String,
+    #[serde(default)]
+    model_name: bool,
     seat: Seat,
     style: String,
     #[serde(skip)]
@@ -119,6 +121,8 @@ pub(super) struct Setup {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct SeatSetup {
     name: String,
+    #[serde(default)]
+    model_name: bool,
     seat: Seat,
     style: String,
 }
@@ -132,6 +136,7 @@ impl Table {
                 .iter()
                 .map(|p| SeatSetup {
                     name: p.name.clone(),
+                    model_name: p.model_name,
                     seat: p.seat.clone(),
                     style: p.style.clone(),
                 })
@@ -156,6 +161,7 @@ impl Table {
         self.counts = setup.counts.map(|count| count.min(self.players.len()));
         for (p, saved) in self.players.iter_mut().zip(&setup.players) {
             p.name = saved.name.clone();
+            p.model_name = saved.model_name;
             p.seat = saved.seat.clone();
             p.style = saved.style.clone();
         }
@@ -708,6 +714,7 @@ impl Table {
                 for p in &mut self.players {
                     *p = Player {
                         name: p.name.clone(),
+                        model_name: p.model_name,
                         seat: p.seat.clone(),
                         style: p.style.clone(),
                         ..Default::default()
