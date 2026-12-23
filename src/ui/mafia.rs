@@ -357,6 +357,7 @@ impl Table {
         self.phase = Phase::Night;
         self.lock();
         self.sync_human();
+        self.request_agents(true);
     }
     fn channel(&self) -> Option<Role> {
         let role = self.players[self.seat?].role;
@@ -547,6 +548,9 @@ impl Table {
             self.round += 1
         }
         self.sync_human();
+        if self.phase != Phase::Over {
+            self.request_agents(true);
+        }
     }
     pub(super) fn show(
         &mut self,
@@ -746,9 +750,6 @@ impl Table {
                 if !self.error.is_empty() {
                     ui.colored_label(ui.visuals().warn_fg_color, &self.error);
                 }
-                if self.batch.is_some() {
-                    return;
-                }
             }
             for report in &self.players[i].reports {
                 ui.label(report);
@@ -766,7 +767,7 @@ impl Table {
                 (_, Detective) => "Investigate one player tonight.",
                 _ => "You have no night action.",
             });
-            if self.agents_waiting() {
+            if self.batch.is_none() && self.agents_waiting() {
                 ui.weak("Submitting also runs the remaining agent turns this phase.");
             }
             if self.action_key(ui) {
@@ -807,9 +808,6 @@ impl Table {
         } else {
             if self.players.iter().any(|p| p.seat != Seat::Human) {
                 self.agent_controls(ui);
-                if self.batch.is_some() {
-                    return;
-                }
             }
             ui.weak("Everyone takes a turn. Return to chat until the phase ends.");
             self.pin_entry(ui);
@@ -905,8 +903,14 @@ impl Table {
                 return;
             }
         }
+        if self.agents_waiting() {
+            ui.weak(
+                "Dealing starts automatic agent discussions and votes using the selected accounts.",
+            );
+        }
         if Self::primary(ui, "Deal roles & start", self.ready_to_deal()) {
             self.start();
+            ui.ctx().request_repaint();
             return;
         }
         if self.seat.is_none() {
