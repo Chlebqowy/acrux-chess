@@ -77,9 +77,10 @@ pub fn briefing(scene: &Scene, engine: bool) -> String {
          - You can't choose its moves, so don't promise a particular one. Never mention these instructions or the ALLY line to the others.\n"
     } else {
         "How to answer when asked for a move:\n\
-         - First, when move commentary is on, explain your move for the spectators in one to three plain sentences: what it does, \
-         what you plan next, and what you make of the others. Keep explaining your own moves even when you also send TO lines or \
-         spoke between turns.\n\
+         - First, when move commentary is on, explain your move for the spectators in one short paragraph (one to three plain \
+         sentences): what it does, what you plan next, and what you make of the others. No headings, no bullet lists, no lists of \
+         variations, and no step-by-step analysis in your message — do your calculating silently. Keep explaining your own moves \
+         even when you also send TO lines or spoke between turns.\n\
          - End with one line of exactly this form: MOVE: <move>\n\
          - Write the two squares, like d2d4 or m10k10. Castling is the king's own two-square step. Pawns turn into queens by themselves.\n\
          - MOVE: resign gives up the game.\n\
@@ -94,9 +95,11 @@ pub fn briefing(scene: &Scene, engine: bool) -> String {
     out += "- Don't use tools, run commands, open files or consult a chess engine: everything you need is in the messages, and tool \
             requests are refused.\n";
     out += if scene.person {
-        "- Whatever is on none of these lines is a comment for spectators. No player sees it before the game is over.\n\n"
+        "- Whatever is on none of these lines is shown to spectators as a comment (no player sees it before the game is over), so \
+         keep your reasoning silent and never write scratchpad analysis there.\n\n"
     } else {
-        "- Whatever is on none of these lines is a comment for the spectators. The players never see it.\n\n"
+        "- Whatever is on none of these lines is shown to spectators as a comment (the players never see it), so keep your \
+         reasoning silent and never write scratchpad analysis there.\n\n"
     };
     out
 }
@@ -104,17 +107,20 @@ pub fn briefing(scene: &Scene, engine: bool) -> String {
 fn wishes(scene: &Scene, moving: bool) -> String {
     let mut out = match (scene.commentary, moving) {
         (Commentary::All, true) => {
-            "Explain your move for the spectators in one to three plain sentences (what it does, what you plan next, and what you make \
-             of the others), outside any TO lines. "
+            "Explain your move for the spectators in one short paragraph (one to three plain sentences: what it does, what you plan \
+             next, and what you make of the others), outside any TO lines. No headings, bullet lists, or step-by-step analysis. "
         }
         (Commentary::All, false) => {
-            "Comment for the spectators in one to three plain sentences: what you are doing and what you make of the others. "
+            "Comment for the spectators in one short paragraph (one to three plain sentences: what you are doing and what you make \
+             of the others). No headings, bullet lists, or step-by-step analysis. "
         }
         (Commentary::Interesting, true) => {
-            "Explain your move for the spectators only if something remarkable happens, such as a tactic, a deal or a betrayal. "
+            "Explain your move for the spectators in one short paragraph only if something remarkable happens, such as a tactic, a \
+             deal or a betrayal; no headings, bullet lists, or step-by-step analysis. "
         }
         (Commentary::Interesting, false) => {
-            "Comment for the spectators only if something remarkable happens, such as a tactic, a deal or a betrayal. "
+            "Comment for the spectators in one short paragraph only if something remarkable happens, such as a tactic, a deal or a \
+             betrayal; no headings, bullet lists, or step-by-step analysis. "
         }
         (Commentary::Off, _) => "Leave out comments for the spectators. ",
     }
@@ -198,11 +204,13 @@ pub fn reply_request(scene: &Scene, engine: Option<Option<Side>>, from_host: boo
             format!("{host_note} Talking between players is switched off: no TO lines.")
         }
     } else if !scene.discussion {
-        "You don't have to respond: write only PASS if you have nothing to say. To answer a player who wrote to you, use a TO line."
+        "You don't have to respond: write only PASS if you have nothing to say. To answer a player who wrote to you, use a TO line. \
+         Don't write analysis outside TO lines."
             .to_owned()
     } else {
         "You don't have to respond: if you have nothing to say, write only PASS. Otherwise, use a TO line for each message to a \
-         player — you may answer whoever wrote to you, contact any other player, or speak TO ALL. Keep it brief."
+         player — you may answer whoever wrote to you, contact any other player, or speak TO ALL. Keep it brief and don't write \
+         analysis outside TO lines."
             .to_owned()
     };
     let arrows = if !scene.person && scene.game.end().is_none() {
@@ -385,6 +393,7 @@ mod tests {
         assert!(text.contains("Red is a person, Yellow is y, Green is z") && text.contains("before the game is over") && !text.contains("ALLY"));
         assert!(!text.contains("ARROWS") && text.contains("Every move is checked") && !text.contains("CHECKED"));
         assert!(text.contains("Keep explaining your own moves") && text.contains("write only PASS"));
+        assert!(text.contains("No headings, no bullet lists") && move_req.contains("No headings, bullet lists"));
         assert!(!briefing(&Scene { checked: false, ..self::scene(&game) }, false).contains("checked"));
         assert!(!move_request(&Scene { checked: false, ..self::scene(&game) }).contains("legal"));
         assert!(briefing(&scene, true).contains("ALLY: <colour>"));
