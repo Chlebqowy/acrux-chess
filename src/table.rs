@@ -787,7 +787,7 @@ impl Table {
         self.swap_ahead();
     }
 
-    fn referee(&mut self) {
+    pub(crate) fn receive_reports(&mut self) {
         while let Ok(report) = self.reports.try_recv() {
             match report {
                 Report::Models(kind, models) => {
@@ -805,6 +805,10 @@ impl Table {
                 Report::Say { .. } => {}
             }
         }
+    }
+
+    fn referee(&mut self) {
+        self.receive_reports();
         if self.pending.is_some() || self.explanation.is_some() || self.trouble.is_some() {
             return;
         }

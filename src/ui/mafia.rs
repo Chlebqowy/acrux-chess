@@ -19,7 +19,8 @@ enum Role {
 #[derive(Default)]
 struct Player {
     name: String,
-    agent: Option<BackendKind>,
+    seat: Seat,
+    style: String,
     worker: Option<crate::player::Worker>,
     pin: String,
     role: Role,
@@ -38,13 +39,8 @@ enum Phase {
     Over,
 }
 
-struct Proposal {
-    players: Vec<Player>,
-    counts: [usize; 3],
-}
-
 pub(super) struct Table {
-    proposal: Option<Proposal>,
+    setup_changed: bool,
     batch: Option<agents::Batch>,
     session: u64,
     players: Vec<Player>,
@@ -63,7 +59,7 @@ pub(super) struct Table {
 impl Default for Table {
     fn default() -> Self {
         let mut t = Self {
-            proposal: None,
+            setup_changed: false,
             batch: None,
             session: 0,
             players: vec![],
@@ -85,17 +81,20 @@ impl Default for Table {
 
 impl Table {
     fn resize(&mut self, n: usize) {
-        self.players.resize_with(n, Player::default);
-        for (i, p) in self.players.iter_mut().enumerate() {
-            if p.name.is_empty() {
-                p.name = format!("Player {}", i + 1)
-            }
+        self.players.truncate(n);
+        while self.players.len() < n {
+            self.players.push(Player {
+                name: format!("Player {}", self.players.len() + 1),
+                ..Default::default()
+            });
+        }
+        if self.selected >= n {
+            self.selected = 0;
+            self.lock();
         }
     }
     fn valid(&self) -> bool {
-        Self::valid_setup(&self.players, self.counts)
-    }
-    fn valid_setup(players: &[Player], counts: [usize; 3]) -> bool {
+        let (players, counts) = (&self.players, self.counts);
         counts[0] > 0
             && counts[0] * 2 < players.len()
             && counts.iter().sum::<usize>() <= players.len()
@@ -106,32 +105,12 @@ impl Table {
                         .all(|q| !q.name.trim().eq_ignore_ascii_case(p.name.trim()))
             })
     }
-    fn edit_setup(&mut self) {
-        self.lock();
-        self.proposal = Some(Proposal {
-            counts: self.counts,
-            players: self
-                .players
-                .iter()
-                .map(|p| Player {
-                    name: p.name.clone(),
-                    agent: p.agent,
-                    ..Default::default()
-                })
-                .collect(),
-        });
-    }
-    fn publish(&mut self, mut proposal: Proposal) {
-        for (old, new) in self.players.iter_mut().zip(&mut proposal.players) {
-            if old.name == new.name && old.agent == new.agent {
-                new.pin = std::mem::take(&mut old.pin)
-            }
+    fn announce_setup(&mut self) {
+        if self.setup_changed && self.valid() {
+            self.messages
+                .push((None, format!("Proposed setup · {}", self.summary())));
+            self.setup_changed = false;
         }
-        self.selected = 0;
-        self.players = proposal.players;
-        self.counts = proposal.counts;
-        self.messages
-            .push((None, format!("Proposed setup · {}", self.summary())));
     }
     fn role_count(n: usize, role: &str) -> String {
         let suffix = if n == 1 { "" } else { "s" };
@@ -158,7 +137,7 @@ impl Table {
     }
     fn unlock(&mut self) {
         let p = &mut self.players[self.selected];
-        if p.agent.is_some() || p.dead {
+        if p.seat != Seat::Human || p.dead {
             return;
         }
         if self.phase == Phase::Lobby
@@ -182,7 +161,7 @@ impl Table {
             || self
                 .players
                 .iter()
-                .any(|p| p.agent.is_none() && p.pin.is_empty())
+                .any(|p| p.seat == Seat::Human && p.pin.is_empty())
         {
             return;
         }
@@ -331,20 +310,24 @@ impl Table {
             self.round += 1
         }
     }
-    pub(super) fn show(&mut self, ui: &mut Ui, available: &[(BackendKind, bool)]) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        available: &[(BackendKind, bool)],
+        models: &crate::table::Table,
+    ) {
         super::side_panel("mafia-side", ui, |ui| {
             let title = match self.phase {
-                Phase::Lobby if self.proposal.is_some() => "Game setup".into(),
                 Phase::Lobby => "Lobby".into(),
                 Phase::Over => "Game over".into(),
                 _ => format!("{:?} {}", self.phase, self.round),
             };
             ui.heading(format!("Mafia  ·  {title}"));
             ScrollArea::vertical()
-                .id_salt(("controls", self.session, self.proposal.is_some()))
+                .id_salt(("controls", self.session))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    self.body(ui, available);
+                    self.body(ui, available, models);
                 });
         });
         egui::CentralPanel::default()
@@ -373,27 +356,26 @@ impl Table {
     }
 
     fn portrait(ui: &mut Ui, player: &Player) {
-        let seat = player.agent.map_or(Seat::Human, Seat::agent);
         let (rect, _) = ui.allocate_exact_size(vec2(34., 34.), egui::Sense::hover());
-        paint_player(ui.painter(), rect, &seat);
+        paint_player(ui.painter(), rect, &player.seat);
     }
 
     fn player_cards(&mut self, ui: &mut Ui) {
-        let lobby = self.phase == Phase::Lobby;
         for i in 0..self.players.len() {
             let p = &self.players[i];
-            let selected = self
-                .seat
-                .map_or(self.selected == i && p.agent.is_none() && !p.dead, |seat| {
-                    seat == i
-                });
+            let selected = self.seat.map_or(
+                self.selected == i && p.seat == Seat::Human && !p.dead,
+                |seat| seat == i,
+            );
             let edge = if selected {
                 look::WHITE
             } else {
                 egui::Color32::TRANSPARENT
             };
-            let selectable =
-                self.seat.is_none() && !p.dead && p.agent.is_none() && self.phase != Phase::Over;
+            let selectable = self.seat.is_none()
+                && !p.dead
+                && p.seat == Seat::Human
+                && self.phase != Phase::Over;
             let response = look::card()
                 .inner_margin(egui::Margin::symmetric(9, 7))
                 .stroke(Stroke::new(1.5, edge))
@@ -411,15 +393,8 @@ impl Table {
                                 format!("{:?}", p.role)
                             } else if p.dead {
                                 "Out".into()
-                            } else if self.seat == Some(i) && !lobby {
+                            } else if self.seat == Some(i) {
                                 format!("{:?}", p.role)
-                            } else if lobby {
-                                if p.agent.is_some() || !p.pin.is_empty() {
-                                    "Joined"
-                                } else {
-                                    "Open"
-                                }
-                                .to_string()
                             } else if p.ready {
                                 "Submitted".into()
                             } else {
@@ -427,7 +402,11 @@ impl Table {
                             };
                             ui.weak(format!(
                                 "{}  ·  {status}",
-                                p.agent.map_or("Human", |k| k.label())
+                                if p.seat == Seat::Human {
+                                    "Human".into()
+                                } else {
+                                    p.seat.name()
+                                }
                             ));
                         });
                     });
@@ -450,46 +429,14 @@ impl Table {
         }
     }
 
-    fn body(&mut self, ui: &mut Ui, available: &[(BackendKind, bool)]) {
-        if let Some(mut draft) = self.proposal.take() {
-            let mut n = draft.players.len();
-            if ui
-                .add(egui::Slider::new(&mut n, 3..=30).text("Players"))
-                .changed()
-            {
-                draft.players.truncate(n);
-                while draft.players.len() < n {
-                    draft.players.push(Player {
-                        name: format!("Player {}", draft.players.len() + 1),
-                        ..Default::default()
-                    });
-                }
-            }
-            for (count, label) in draft
-                .counts
-                .iter_mut()
-                .zip(["Mafia", "Doctors", "Detectives"])
-            {
-                ui.add(egui::Slider::new(count, 0..=n).text(label));
-            }
-            ui.label(Self::role_count(
-                n.saturating_sub(draft.counts.iter().sum()),
-                "villager",
-            ));
-            let valid = Self::valid_setup(&draft.players, draft.counts);
-            if !valid {
-                ui.colored_label(ui.visuals().warn_fg_color,"Use unique names, fit all roles and keep Mafia between one and less than half the table.");
-            }
-            ui.weak("Renamed or reassigned seats will need to join again.");
-            if Self::primary(ui, "Post setup to chat", valid) {
-                self.publish(draft);
-                return;
-            }
-            if ui.button("Cancel").clicked() {
-                return;
-            }
-            Self::roster(&mut draft.players, ui, available);
-            self.proposal = Some(draft);
+    fn body(
+        &mut self,
+        ui: &mut Ui,
+        available: &[(BackendKind, bool)],
+        models: &crate::table::Table,
+    ) {
+        if self.phase == Phase::Lobby {
+            self.lobby(ui, available, models);
             return;
         }
         if self.phase == Phase::Over {
@@ -498,7 +445,8 @@ impl Table {
                 for p in &mut self.players {
                     *p = Player {
                         name: p.name.clone(),
-                        agent: p.agent,
+                        seat: p.seat.clone(),
+                        style: p.style.clone(),
                         ..Default::default()
                     }
                 }
@@ -514,9 +462,7 @@ impl Table {
         if let Some(i) = self.seat {
             ui.horizontal_wrapped(|ui| {
                 ui.heading(&self.players[i].name);
-                if self.phase != Phase::Lobby {
-                    ui.strong(format!("{:?}", self.players[i].role));
-                }
+                ui.strong(format!("{:?}", self.players[i].role));
                 if ui.button("Lock & pass").clicked() {
                     self.lock()
                 }
@@ -526,10 +472,6 @@ impl Table {
             }
             for report in &self.players[i].reports {
                 ui.label(report);
-            }
-            if self.phase == Phase::Lobby {
-                self.player_cards(ui);
-                return;
             }
             ui.separator();
             if self.players[i].ready {
@@ -559,69 +501,119 @@ impl Table {
                 self.player_cards(ui);
             }
         } else {
-            let lobby = self.phase == Phase::Lobby;
-            if lobby && self.batch.is_none() {
-                if ui.button("Edit setup").clicked() {
-                    self.edit_setup();
-                    return;
-                }
-            }
-            if self.players.iter().any(|p| p.agent.is_some()) {
+            if self.players.iter().any(|p| p.seat != Seat::Human) {
                 self.agent_controls(ui);
                 if self.batch.is_some() {
                     return;
                 }
             }
-            if lobby {
-                ui.weak("Choose a seat and set a disposable PIN to join.");
-                let ready = self
-                    .players
-                    .iter()
-                    .all(|p| p.agent.is_some() || !p.pin.is_empty());
-                if Self::primary(ui, "Deal roles & start", ready) {
-                    self.start();
-                    return;
-                }
-            } else {
-                ui.weak("Everyone takes a turn. Return to chat until the phase ends.");
-            }
-            let p = &self.players[self.selected];
-            if !p.dead && p.agent.is_none() {
-                let unlock = look::card()
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.strong(&p.name);
-                        ui.horizontal(|ui| {
-                            let edit = ui.add(
-                                TextEdit::singleline(&mut self.pin)
-                                    .desired_width(150.)
-                                    .password(true)
-                                    .hint_text("PIN")
-                                    .char_limit(12)
-                                    .id_salt(("pin", self.session)),
-                            );
-                            ui.button(if p.pin.is_empty() {
-                                "Set PIN & join"
-                            } else {
-                                "Unlock"
-                            })
-                            .clicked()
-                                || edit.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        })
-                        .inner
-                    })
-                    .inner;
-                if unlock {
-                    self.unlock()
-                }
-            }
+            ui.weak("Everyone takes a turn. Return to chat until the phase ends.");
+            self.pin_entry(ui);
             if !self.error.is_empty() {
                 ui.colored_label(ui.visuals().warn_fg_color, &self.error);
             }
             ui.weak("Quitting clears the table.");
             self.player_cards(ui);
         }
+    }
+    fn pin_entry(&mut self, ui: &mut Ui) {
+        let p = &self.players[self.selected];
+        if !p.dead && p.seat == Seat::Human {
+            let unlock = look::card()
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong(&p.name);
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(
+                            TextEdit::singleline(&mut self.pin)
+                                .desired_width(150.)
+                                .password(true)
+                                .hint_text("PIN")
+                                .char_limit(12)
+                                .id_salt(("pin", self.session)),
+                        );
+                        ui.button(if p.pin.is_empty() {
+                            "Set PIN & join"
+                        } else {
+                            "Unlock"
+                        })
+                        .clicked()
+                            || edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    })
+                    .inner
+                })
+                .inner;
+            if unlock {
+                self.unlock()
+            }
+        }
+    }
+    fn lobby(
+        &mut self,
+        ui: &mut Ui,
+        available: &[(BackendKind, bool)],
+        models: &crate::table::Table,
+    ) {
+        if self.batch.is_some() {
+            self.agent_controls(ui);
+            return;
+        }
+        let mut n = self.players.len();
+        if ui
+            .add(egui::Slider::new(&mut n, 3..=30).text("Players"))
+            .changed()
+        {
+            self.resize(n);
+            self.setup_changed = true;
+        }
+        for (count, label) in self
+            .counts
+            .iter_mut()
+            .zip(["Mafia", "Doctors", "Detectives"])
+        {
+            self.setup_changed |= ui
+                .add(egui::Slider::new(count, 0..=n).text(label))
+                .changed();
+        }
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.announce_setup();
+        }
+        if !self.valid() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Use unique names and fit all roles. Mafia must be a nonempty minority.",
+            );
+        }
+        if let Some(i) = self.seat {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&self.players[i].name);
+                if ui.button("Lock & pass").clicked() {
+                    self.lock()
+                }
+            });
+        } else {
+            if self.players.iter().any(|p| p.seat != Seat::Human) {
+                ui.add_enabled_ui(self.valid(), |ui| self.agent_controls(ui));
+                if self.batch.is_some() {
+                    return;
+                }
+            }
+            let ready = self.valid()
+                && self
+                    .players
+                    .iter()
+                    .all(|p| p.seat != Seat::Human || !p.pin.is_empty());
+            if Self::primary(ui, "Deal roles & start", ready) {
+                self.start();
+                return;
+            }
+            self.pin_entry(ui);
+            if !self.error.is_empty() {
+                ui.colored_label(ui.visuals().warn_fg_color, &self.error);
+            }
+        }
+        ui.weak("Use a disposable PIN. Quitting clears the table.");
+        self.roster(ui, available, models);
     }
     fn chat(&mut self, ui: &mut Ui) {
         let role = self.channel();
@@ -702,15 +694,48 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn models() -> crate::table::Table {
+        crate::table::Table::new(Seat::Human, Seat::Human, std::sync::Arc::new(|| {})).unwrap()
+    }
+
+    #[test]
+    fn human_name_and_agent_model_share_the_same_slot() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut table = Table::default();
+        let models = models();
+        let agents = [(BackendKind::Claude, true)];
+        let mut h = Harness::builder()
+            .with_context_setup(look::install)
+            .with_size([1100., 820.])
+            .build_ui(|ui| table.show(ui, &agents, &models));
+        h.run_steps(4);
+        let x = h.get_by_label("Player 1 name").rect().left();
+        h.get_by_label("Player 1 controller").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Engines").is_none());
+        h.get_by_label(BackendKind::Claude.label()).click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Player 1 name").is_none());
+        assert!((h.get_by_label("Player 1 model").rect().left() - x).abs() < 2.);
+        h.get_by_label("Player 1 effort");
+        h.get_by_label("Player 1's playstyle");
+        h.get_by_label("Player 1 controller").click();
+        h.run_steps(4);
+        h.get_by_label("Human").click();
+        h.run_steps(4);
+        h.get_by_label("Player 1 name");
+        assert!(h.query_by_label("Player 1 model").is_none());
+    }
 
     #[test]
     fn sidebar_at_minimum_window_size() {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut table = Table::default();
+        let models = models();
         let mut h = Harness::builder()
             .with_context_setup(look::install)
             .with_size([760., 520.])
-            .build_ui(|ui| table.show(ui, &[]));
+            .build_ui(|ui| table.show(ui, &[], &models));
         h.run_steps(4);
         let chat = h.get_by_label("Pre-game discussion").rect();
         let join = h.get_by_label("Set PIN & join").rect();
@@ -799,10 +824,11 @@ mod tests {
         for i in 0..4 {
             t.seat = Some(i);
             t.private = i != 3;
+            let models = models();
             let mut h = Harness::builder()
                 .with_context_setup(look::install)
                 .with_size([960., 700.])
-                .build_ui(|ui| t.show(ui, &[]));
+                .build_ui(|ui| t.show(ui, &[], &models));
             h.run_steps(3);
             for (j, name) in ["Mafia chat", "Doctor chat", "Detective chat"]
                 .iter()

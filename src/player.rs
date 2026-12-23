@@ -14,8 +14,9 @@ pub mod builtin;
 pub mod engine;
 pub mod install;
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Seat {
+    #[default]
     Human,
     /// `None` leaves the choice of model or effort to the agent's own settings.
     Agent { kind: BackendKind, model: Option<String>, effort: Option<String> },

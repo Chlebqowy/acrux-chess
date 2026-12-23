@@ -52,18 +52,7 @@ impl ChessApp {
                         });
                         menu.inner.labelled_by(label.id);
                         if let Seat::Agent { kind, model, .. } = &mut seat {
-                            let models = self.table.models(*kind);
-                            let shown = model.as_ref().map_or("Default model", |id| {
-                                models.iter().find(|m| m.id == *id).map_or(id.as_str(), |m| m.name.as_str())
-                            });
-                            let menu = ComboBox::from_id_salt(("model", side as usize)).selected_text(shown);
-                            let menu = menu.width(ui.available_width()).truncate().show_ui(ui, |ui| {
-                                ui.selectable_value(model, None, "Default model");
-                                for m in models {
-                                    ui.selectable_value(model, Some(m.id.clone()), &m.name).on_hover_text(&m.description);
-                                }
-                            });
-                            menu.response.on_hover_text("Model");
+                            model_menu(ui, &self.table, side as usize, *kind, model);
                         } else if matches!(seat, Seat::Engine { .. }) {
                             self.voice_menu(ui, side);
                         }
@@ -100,39 +89,12 @@ impl ChessApp {
 
     /// How hard an agent thinks and how it is to play.
     fn agent_settings(&mut self, ui: &mut Ui, side: Color, seat: &mut Seat) {
-        let Seat::Agent { kind, model, effort } = seat else { return };
-        let levels = efforts(*kind, model.as_deref(), self.table.models(*kind));
-        if effort.as_ref().is_some_and(|e| !levels.contains(e)) {
-            *effort = None;
+        let draft = &mut self.styles[side as usize];
+        let focused = agent_options(ui, &self.table, side as usize, seat, draft, color_name(side), "Playstyle, e.g. bold gambits");
+        // Not at every letter: a prepared move is made again for a new style.
+        if matches!(seat, Seat::Agent { .. }) && !focused && self.table.style(side) != *draft {
+            self.table.set_style(side, draft.clone());
         }
-        ui.horizontal(|ui| {
-            let name = |level: &str| match level {
-                "xhigh" => "Extra high".to_owned(),
-                _ => level[..1].to_uppercase() + &level[1..],
-            };
-            let shown = effort.as_deref().map_or("Effort".to_owned(), |e| format!("Effort: {}", name(e)));
-            ui.add_enabled_ui(!levels.is_empty(), |ui| {
-                let menu = ComboBox::from_id_salt(("effort", side as usize)).selected_text(shown).width(130.0);
-                let menu = menu.show_ui(ui, |ui| {
-                    ui.selectable_value(effort, None, "Default");
-                    for level in &levels {
-                        ui.selectable_value(effort, Some(level.clone()), name(level));
-                    }
-                });
-                let why = if *kind == BackendKind::Agy && model.is_none() { "Choose a model first" } else { "This model has no effort setting" };
-                menu.response.on_hover_text("How hard it thinks. More takes longer and uses more of your plan").on_disabled_hover_text(why);
-            });
-            let draft = &mut self.styles[side as usize];
-            let field = TextEdit::multiline(draft).desired_rows(1).desired_width(f32::INFINITY);
-            let field = ui.add(field.hint_text("Playstyle, e.g. bold gambits"));
-            let about = format!("{}'s playstyle", color_name(side));
-            field.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, &about));
-            // Not at every letter: a prepared move is made again for a new style.
-            if !field.has_focus() && self.table.style(side) != *draft {
-                self.table.set_style(side, draft.clone());
-            }
-            field.on_hover_text("Tells this player how to play. Its opponent doesn't see it");
-        });
     }
 
     /// Which model speaks for the engine.
@@ -181,18 +143,7 @@ impl ChessApp {
         };
         let menu = ComboBox::from_id_salt(("player", side as usize)).selected_text(shown).width(130.0).truncate();
         let menu = menu.show_ui(ui, |ui| {
-            if ui.selectable_label(*seat == Seat::Human, "You").clicked() {
-                *seat = Seat::Human;
-            }
-            ui.separator();
-            ui.weak("Agents");
-            for (kind, installed) in &self.agents {
-                let on = matches!(&*seat, Seat::Agent { kind: k, .. } if k == kind);
-                let row = ui.add_enabled(*installed, egui::Button::selectable(on, kind.label()));
-                if row.on_disabled_hover_text("Not installed").clicked() && !on {
-                    *seat = Seat::agent(*kind);
-                }
-            }
+            human_and_agents(ui, seat, &self.agents, "You");
             ui.separator();
             ui.weak("Engines");
             for found in &self.engines {
@@ -275,4 +226,67 @@ fn describe(game: &Game, side: Color, taken: &[Piece], lead: i32) -> String {
         _ => format!("; behind by {}", -lead),
     };
     format!("{} has taken: {list}{ahead}", color_name(side))
+}
+
+pub(super) fn human_and_agents(ui: &mut Ui, seat: &mut Seat, agents: &[(BackendKind, bool)], human: &str) {
+    if ui.selectable_label(*seat == Seat::Human, human).clicked() {
+        *seat = Seat::Human;
+    }
+    ui.separator();
+    ui.weak("Agents");
+    for (kind, installed) in agents {
+        let on = matches!(&*seat, Seat::Agent { kind: k, .. } if k == kind);
+        let row = ui.add_enabled(*installed, egui::Button::selectable(on, kind.label()));
+        if row.on_disabled_hover_text("Not installed").clicked() && !on {
+            *seat = Seat::agent(*kind);
+        }
+    }
+}
+
+pub(super) fn model_menu(ui: &mut Ui, table: &crate::table::Table, index: usize, kind: BackendKind, model: &mut Option<String>) -> egui::Response {
+    let models = table.models(kind);
+    let shown = model.as_ref().map_or("Default model", |id| {
+        models.iter().find(|m| m.id == *id).map_or(id.as_str(), |m| m.name.as_str())
+    });
+    let menu = ComboBox::from_id_salt(("model", index)).selected_text(shown);
+    let menu = menu.width(ui.available_width()).truncate().show_ui(ui, |ui| {
+        ui.selectable_value(model, None, "Default model");
+        for m in models {
+            ui.selectable_value(model, Some(m.id.clone()), &m.name).on_hover_text(&m.description);
+        }
+    });
+    menu.response.on_hover_text("Model")
+}
+
+/// Returns whether the playstyle is still being edited.
+pub(super) fn agent_options(ui: &mut Ui, table: &crate::table::Table, index: usize, seat: &mut Seat,
+    draft: &mut String, name_label: &str, hint: &str) -> bool {
+    let Seat::Agent { kind, model, effort } = seat else { return false };
+    let levels = efforts(*kind, model.as_deref(), table.models(*kind));
+    if effort.as_ref().is_some_and(|e| !levels.contains(e)) {
+        *effort = None;
+    }
+    ui.horizontal(|ui| {
+        let name = |level: &str| match level {
+            "xhigh" => "Extra high".to_owned(),
+            _ => level[..1].to_uppercase() + &level[1..],
+        };
+        let shown = effort.as_deref().map_or("Effort".to_owned(), |e| format!("Effort: {}", name(e)));
+        ui.add_enabled_ui(!levels.is_empty(), |ui| {
+            let menu = ComboBox::from_id_salt(("effort", index)).selected_text(shown).width(130.0);
+            let menu = menu.show_ui(ui, |ui| {
+                ui.selectable_value(effort, None, "Default");
+                for level in &levels {
+                    ui.selectable_value(effort, Some(level.clone()), name(level));
+                }
+            });
+            let why = if *kind == BackendKind::Agy && model.is_none() { "Choose a model first" } else { "This model has no effort setting" };
+            menu.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, !levels.is_empty(), format!("{name_label} effort")));
+            menu.response.on_hover_text("How hard it thinks. More takes longer and uses more of your plan").on_disabled_hover_text(why);
+        });
+        let field = ui.add(TextEdit::multiline(draft).desired_rows(1).desired_width(f32::INFINITY).hint_text(hint));
+        let about = format!("{name_label}'s playstyle");
+        field.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, &about));
+        field.on_hover_text("Tells this player how to play. Its opponent doesn't see it").has_focus()
+    }).inner
 }

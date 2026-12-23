@@ -364,8 +364,9 @@ impl Games {
         ui.push_id(("game", self.index.ids[i]), |ui| {
             let app = &mut self.tabs[i];
             if let Some(table) = &mut app.mafia {
+                app.table.receive_reports();
                 table.tick(ui.ctx(), app.table.runtime());
-                table.show(ui, &app.agents);
+                table.show(ui, &app.agents, &app.table);
             } else {
                 app.show(ui);
             }
@@ -415,7 +416,7 @@ mod tests {
     fn mafia_opens_without_chess_controls_and_reopens_in_lobby() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = window(dir.path().into());
-        for label in ["+ New tab", "Mafia", "Edit setup", "Post setup to chat"] {
+        for label in ["+ New tab", "Mafia"] {
             h.get_by_label(label).click();
             h.run_steps(4);
         }
@@ -423,7 +424,8 @@ mod tests {
         assert!(h.query_by_label("File").is_none());
         drop(h);
         let h = window(dir.path().into());
-        h.get_by_label("Edit setup");
+        h.get_by_label("Player 1 name");
+        assert!(h.query_by_label("Edit setup").is_none());
     }
 
     #[test]
