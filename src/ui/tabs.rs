@@ -366,7 +366,7 @@ impl Games {
             if let Some(table) = &mut app.mafia {
                 app.table.receive_reports();
                 table.tick(ui.ctx(), app.table.runtime());
-                table.show(ui, &app.agents, &app.table);
+                table.show(ui, &app.agents, &app.table, &mut app.speech);
             } else {
                 app.show(ui);
             }

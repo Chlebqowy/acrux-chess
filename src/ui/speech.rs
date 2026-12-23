@@ -58,6 +58,57 @@ enum Owner {
 }
 
 impl Speech {
+    fn enable(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Handle, on: bool, cache: Option<std::path::PathBuf>) {
+        self.stop();
+        self.speaker = self.kokoro.clone().filter(|_| on).map(|kokoro| {
+            let wake = ctx.clone();
+            Speaker::start(rt, kokoro, cache, Arc::new(move || wake.request_repaint()))
+        });
+        self.on = self.speaker.is_some();
+    }
+
+    fn playback_controls(&mut self, ui: &mut Ui) {
+        ui.add(Slider::new(&mut self.speed, 0.7..=1.6).text("Speed"));
+        ui.add(Slider::new(&mut self.volume, 0.0..=1.0).text("Volume"));
+        if ui.add_enabled(self.open() > 0, Button::new("Skip")).clicked() {
+            self.stop();
+        }
+    }
+
+    pub(super) fn town_menu<'a>(&mut self, ui: &mut Ui, rt: &tokio::runtime::Handle,
+        voices: impl Iterator<Item = (&'a str, &'a mut Blend)>) {
+        let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        MenuButton::from_button(Button::new("Speech").selected(self.on)).config(config).ui(ui, |ui| {
+            let mut on = self.on;
+            ui.add_enabled(self.kokoro.is_some(), Checkbox::new(&mut on, "Read town chat aloud"));
+            if self.kokoro.is_none() {
+                ui.weak("Requires a local Kokoro installation.");
+            }
+            if self.on != on {
+                // Keep the shared-device conversation out of the disk cache.
+                self.enable(ui.ctx(), rt, on, None);
+            }
+            ui.weak("Public messages and announcements only.");
+            self.playback_controls(ui);
+            ui.separator();
+            let known = self.speaker.as_ref().map(Speaker::voices).unwrap_or_default();
+            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                for (i, (name, voice)) in voices.enumerate() {
+                    ui.push_id(i, |ui| {
+                        ui.strong(name);
+                        blend_menu(ui, "Voice", voice, &known, on);
+                    });
+                }
+            });
+        });
+    }
+
+    pub(super) fn read_public(&self, text: &str, voice: &Blend) {
+        if let Some(speaker) = &self.speaker {
+            speaker.say(text, Style { voice: voice.clone(), speed: self.speed, volume: self.volume });
+        }
+    }
+
     fn owners(&self, players: &[Option<String>; 2]) -> [Owner; 2] {
         let own = |side: Color| players[side as usize].as_ref().filter(|p| self.own.contains_key(*p));
         Color::ALL.map(|side| match (own(side), own(!side)) {
@@ -99,19 +150,13 @@ impl Speech {
 
 impl ChessApp {
     pub fn set_speech(&mut self, ctx: &egui::Context, on: bool) {
-        let Some(kokoro) = self.speech.kokoro.clone().filter(|_| on) else {
-            self.speech.on = false;
-            self.speech.speaker = None;
-            self.table.hold = false;
-            self.table.speaking = false;
-            return;
-        };
-        let wake = ctx.clone();
         let cache = self.settings.as_ref().and_then(|(path, _)| Some(path.parent()?.join("speech")));
-        self.speech.on = true;
-        self.table.speaking = true;
-        self.speech.speaker =
-            Some(Speaker::start(self.table.runtime(), kokoro, cache, Arc::new(move || wake.request_repaint())));
+        self.speech.enable(ctx, self.table.runtime(), on, cache);
+        self.table.speaking = self.speech.on;
+        if !self.speech.on {
+            self.table.hold = false;
+            return;
+        }
         // Only what is said from now on.
         self.speech.next = self.table.log().iter().map(|e| e.id + 1).max().unwrap_or(0);
     }
@@ -199,11 +244,7 @@ impl ChessApp {
                 }
             }
             ui.separator();
-            ui.add(Slider::new(&mut self.speech.speed, 0.7..=1.6).text("Speed"));
-            ui.add(Slider::new(&mut self.speech.volume, 0.0..=1.0).text("Volume"));
-            if ui.add_enabled(self.speech.open() > 0, Button::new("Skip")).clicked() {
-                self.speech.stop();
-            }
+            self.speech.playback_controls(ui);
         });
     }
 }

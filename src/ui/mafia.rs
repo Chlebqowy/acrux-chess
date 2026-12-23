@@ -1,7 +1,9 @@
 //! Shared-device Mafia. Only the unlocked seat can read its role or act.
 mod agents;
+use super::speech::Speech;
 use super::{art::paint_player, look};
 use crate::player::Seat;
+use crate::speech::Blend;
 use Role::*;
 use acrux::orbit::backend::BackendKind;
 use egui::{RichText, Stroke, vec2};
@@ -48,6 +50,9 @@ pub(super) struct Table {
     phase: Phase,
     round: usize,
     messages: Vec<(Option<Role>, String)>,
+    // Voice zero narrates announcements. Player i uses voice i + 1.
+    voices: Vec<Blend>,
+    pending_speech: Vec<(usize, usize)>,
     seat: Option<usize>,
     selected: usize,
     pin: String,
@@ -67,6 +72,8 @@ impl Default for Table {
             phase: Phase::Lobby,
             round: 0,
             messages: vec![],
+            voices: vec![Blend::of("af_bella")],
+            pending_speech: vec![],
             seat: None,
             selected: 0,
             pin: String::new(),
@@ -81,6 +88,22 @@ impl Default for Table {
 
 impl Table {
     fn resize(&mut self, n: usize) {
+        let defaults = [
+            "am_fenrir",
+            "bm_george",
+            "af_heart",
+            "bf_emma",
+            "am_michael",
+            "af_nicole",
+            "bf_isabella",
+            "am_adam",
+        ];
+        // Keep seat voices when the lobby shrinks, including any queued announcement.
+        while self.voices.len() <= n {
+            self.voices.push(Blend::of(
+                defaults[(self.voices.len() - 1) % defaults.len()],
+            ));
+        }
         self.players.truncate(n);
         while self.players.len() < n {
             self.players.push(Player {
@@ -105,10 +128,16 @@ impl Table {
                         .all(|q| !q.name.trim().eq_ignore_ascii_case(p.name.trim()))
             })
     }
+    fn post(&mut self, room: Option<Role>, author: Option<usize>, text: String) {
+        if room.is_none() {
+            self.pending_speech
+                .push((self.messages.len(), author.map_or(0, |i| i + 1)));
+        }
+        self.messages.push((room, text));
+    }
     fn announce_setup(&mut self) {
         if self.setup_changed && self.valid() {
-            self.messages
-                .push((None, format!("Proposed setup · {}", self.summary())));
+            self.post(None, None, format!("Proposed setup · {}", self.summary()));
             self.setup_changed = false;
         }
     }
@@ -209,8 +238,7 @@ impl Table {
             }
             None
         };
-        self.messages
-            .push((room, format!("{} · {}", p.name, self.draft.trim())));
+        self.post(room, Some(i), format!("{} · {}", p.name, self.draft.trim()));
         self.draft.clear();
     }
     fn legal(&self, i: usize, j: usize) -> bool {
@@ -289,8 +317,11 @@ impl Table {
         } else {
             "No elimination.".into()
         };
-        self.messages
-            .push((None, format!("{:?} {} · {result}", self.phase, self.round)));
+        self.post(
+            None,
+            None,
+            format!("{:?} {} · {result}", self.phase, self.round),
+        );
         for p in &mut self.players {
             p.ready = false;
             p.target = None
@@ -299,10 +330,11 @@ impl Table {
         let m = living.clone().filter(|p| p.role == Mafia).count();
         if m == 0 || m * 2 >= living.count() {
             self.phase = Phase::Over;
-            self.messages.push((
+            self.post(
+                None,
                 None,
                 if m == 0 { "Town wins!" } else { "Mafia wins!" }.into(),
-            ));
+            );
         } else if night {
             self.phase = Phase::Day
         } else {
@@ -315,14 +347,26 @@ impl Table {
         ui: &mut Ui,
         available: &[(BackendKind, bool)],
         models: &crate::table::Table,
+        speech: &mut Speech,
     ) {
+        let over = self.phase == Phase::Over;
         super::side_panel("mafia-side", ui, |ui| {
             let title = match self.phase {
                 Phase::Lobby => "Lobby".into(),
                 Phase::Over => "Game over".into(),
                 _ => format!("{:?} {}", self.phase, self.round),
             };
-            ui.heading(format!("Mafia  ·  {title}"));
+            ui.horizontal(|ui| {
+                ui.heading(format!("Mafia  ·  {title}"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let names = std::iter::once("Narrator")
+                        .chain(self.players.iter().map(|p| p.name.as_str()));
+                    speech.town_menu(ui, models.runtime(), names.zip(&mut self.voices));
+                });
+            });
+            if let Some(error) = speech.trouble() {
+                ui.colored_label(ui.visuals().warn_fg_color, error);
+            }
             ScrollArea::vertical()
                 .id_salt(("controls", self.session))
                 .auto_shrink([false, false])
@@ -345,6 +389,13 @@ impl Table {
                     self.chat(ui);
                 });
             });
+        if over && self.phase == Phase::Lobby {
+            speech.stop();
+        }
+        // Drain even when muted so enabling speech never replays old chat.
+        for (index, voice) in self.pending_speech.drain(..) {
+            speech.read_public(&self.messages[index].1, &self.voices[voice]);
+        }
     }
 
     fn primary(ui: &mut Ui, label: &str, enabled: bool) -> bool {
@@ -453,6 +504,7 @@ impl Table {
                 self.phase = Phase::Lobby;
                 self.round = 0;
                 self.messages.clear();
+                self.pending_speech.clear();
                 self.lock();
                 return;
             }
@@ -703,11 +755,12 @@ mod tests {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut table = Table::default();
         let models = models();
+        let mut speech = Speech::default();
         let agents = [(BackendKind::Claude, true)];
         let mut h = Harness::builder()
             .with_context_setup(look::install)
             .with_size([1100., 820.])
-            .build_ui(|ui| table.show(ui, &agents, &models));
+            .build_ui(|ui| table.show(ui, &agents, &models, &mut speech));
         h.run_steps(4);
         let x = h.get_by_label("Player 1 name").rect().left();
         h.get_by_label("Player 1 controller").click();
@@ -728,14 +781,37 @@ mod tests {
     }
 
     #[test]
+    fn speech_menu_and_muted_lobby() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut table = Table::default();
+        table.post(None, Some(0), "Hello".into());
+        let models = models();
+        let mut speech = Speech::default();
+        let mut h = Harness::builder()
+            .with_context_setup(look::install)
+            .with_size([760., 520.])
+            .build_ui(|ui| table.show(ui, &[], &models, &mut speech));
+        h.run_steps(3);
+        h.get_by_label("Speech").click();
+        h.run_steps(4);
+        for label in ["Read town chat aloud", "Narrator", "Skip"] {
+            h.get_by_label(label);
+        }
+        drop(h);
+        assert!(table.pending_speech.is_empty());
+        assert_eq!(speech.open(), 0);
+    }
+
+    #[test]
     fn sidebar_at_minimum_window_size() {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut table = Table::default();
         let models = models();
+        let mut speech = Speech::default();
         let mut h = Harness::builder()
             .with_context_setup(look::install)
             .with_size([760., 520.])
-            .build_ui(|ui| table.show(ui, &[], &models));
+            .build_ui(|ui| table.show(ui, &[], &models, &mut speech));
         h.run_steps(4);
         let chat = h.get_by_label("Pre-game discussion").rect();
         let join = h.get_by_label("Set PIN & join").rect();
@@ -777,6 +853,10 @@ mod tests {
         t.start();
         assert_eq!(t.phase, Phase::Night);
         assert_eq!(t.messages.len(), 7);
+        assert_eq!(
+            t.pending_speech,
+            (0..7).map(|i| (i, i + 1)).collect::<Vec<_>>()
+        );
         for r in [Mafia, Doctor, Detective] {
             assert_eq!(t.players.iter().filter(|p| p.role == r).count(), 2)
         }
@@ -821,14 +901,16 @@ mod tests {
             t.lock();
         }
         assert_eq!(t.messages.len(), 3);
+        assert!(t.pending_speech.is_empty());
         for i in 0..4 {
             t.seat = Some(i);
             t.private = i != 3;
             let models = models();
+            let mut speech = Speech::default();
             let mut h = Harness::builder()
                 .with_context_setup(look::install)
                 .with_size([960., 700.])
-                .build_ui(|ui| t.show(ui, &[], &models));
+                .build_ui(|ui| t.show(ui, &[], &models, &mut speech));
             h.run_steps(3);
             for (j, name) in ["Mafia chat", "Doctor chat", "Detective chat"]
                 .iter()

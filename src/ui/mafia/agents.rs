@@ -232,14 +232,15 @@ impl Table {
         let p = &self.players[i];
         let room = (self.phase == Phase::Night).then_some(p.role);
         if room != Some(Villager) && !message.trim().is_empty() {
-            self.messages.push((
+            self.post(
                 room,
+                Some(i),
                 format!(
                     "{} · {}",
                     p.name,
                     message.trim().chars().take(500).collect::<String>()
                 ),
-            ));
+            );
         }
         if act {
             self.commit_action(i, target)
@@ -326,6 +327,7 @@ mod tests {
         t.counts[0] = 2;
         t.setup_changed = true;
         t.announce_setup();
+        assert_eq!(t.pending_speech, vec![(0, 1), (1, 0)]);
         let prompt = t.prompt(0, false);
         assert!(prompt.contains("Try two Mafia"));
         assert!(prompt.contains("2 Mafia"));
@@ -364,6 +366,7 @@ mod tests {
         assert!(t.accept(0, true, r#"{"target":2,"message":"vote"}"#));
         assert_eq!(t.players[0].target, Some(1));
         assert_eq!(t.messages.last().unwrap().0, Some(Mafia));
+        assert!(t.pending_speech.is_empty());
         assert!(t.seat.is_none());
     }
 }

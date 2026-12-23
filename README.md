@@ -12,6 +12,10 @@ Click a human seat’s player number to select it for PIN entry.
 Each human claims a seat with a disposable PIN, chats in the lobby,
 then chooses **Lock & pass**. Once everyone has joined, deal the roles.
 
+**Speech** in the Mafia sidebar uses local Kokoro to read new public chat and game announcements.
+Choose voices for individual players and the narrator, adjust speed and volume, or skip playback.
+Role chats and detective reports stay silent.
+
 From the shared screen, **Ask agents to chat** requests one discussion round. **Run agent turns**
 requests actions for the current phase only. Both use the selected backends and model settings.
 Agents receive public game information, their own role, reports and visible chat. No engine plays Mafia.
