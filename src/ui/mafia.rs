@@ -1,8 +1,11 @@
 //! Shared-device Mafia. Only the unlocked seat can read its role or act.
 mod agents;
+use super::{art::paint_player, look};
+use crate::player::Seat;
 use Role::*;
 use acrux::orbit::backend::BackendKind;
-use egui::{Button, ScrollArea, TextEdit, Ui};
+use egui::{RichText, Stroke, vec2};
+use egui::{ScrollArea, TextEdit, Ui};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 enum Role {
@@ -130,14 +133,19 @@ impl Table {
         self.messages
             .push((None, format!("Proposed setup · {}", self.summary())));
     }
+    fn role_count(n: usize, role: &str) -> String {
+        let suffix = if n == 1 { "" } else { "s" };
+        format!("{n}\u{a0}{role}{suffix}")
+    }
     fn summary(&self) -> String {
+        let villagers = self.players.len().saturating_sub(self.counts.iter().sum());
         format!(
-            "{} players   ·   {} Mafia   ·   {} doctors   ·   {} detectives   ·   {} villagers",
+            "{} players · {} Mafia · {} · {} · {}",
             self.players.len(),
             self.counts[0],
-            self.counts[1],
-            self.counts[2],
-            self.players.len().saturating_sub(self.counts.iter().sum())
+            Self::role_count(self.counts[1], "doctor"),
+            Self::role_count(self.counts[2], "detective"),
+            Self::role_count(villagers, "villager")
         )
     }
     pub(super) fn lock(&mut self) {
@@ -324,25 +332,126 @@ impl Table {
         }
     }
     pub(super) fn show(&mut self, ui: &mut Ui, available: &[(BackendKind, bool)]) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(format!(
-                "Mafia  ·  {:?} {}",
-                self.phase,
-                if self.round == 0 {
-                    String::new()
-                } else {
-                    self.round.to_string()
-                }
-            ));
-            ui.weak("Pass and play on this device. Closing the game or quitting clears the table.");
-            ui.separator();
-            ScrollArea::vertical().show(ui, |ui| self.body(ui, available));
+        super::side_panel("mafia-side", ui, |ui| {
+            let title = match self.phase {
+                Phase::Lobby if self.proposal.is_some() => "Game setup".into(),
+                Phase::Lobby => "Lobby".into(),
+                Phase::Over => "Game over".into(),
+                _ => format!("{:?} {}", self.phase, self.round),
+            };
+            ui.heading(format!("Mafia  ·  {title}"));
+            ScrollArea::vertical()
+                .id_salt(("controls", self.session, self.proposal.is_some()))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.body(ui, available);
+                });
         });
+        egui::CentralPanel::default()
+            .frame(super::backdrop())
+            .show(ui, |ui| {
+                look::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.heading(if self.phase == Phase::Lobby {
+                        "Pre-game discussion"
+                    } else {
+                        "Table talk"
+                    });
+                    ui.weak(self.summary());
+                    ui.separator();
+                    self.chat(ui);
+                });
+            });
     }
+
+    fn primary(ui: &mut Ui, label: &str, enabled: bool) -> bool {
+        ui.add_enabled(
+            enabled,
+            look::main_button(label).min_size(vec2(ui.available_width(), 36.)),
+        )
+        .clicked()
+    }
+
+    fn portrait(ui: &mut Ui, player: &Player) {
+        let seat = player.agent.map_or(Seat::Human, Seat::agent);
+        let (rect, _) = ui.allocate_exact_size(vec2(34., 34.), egui::Sense::hover());
+        paint_player(ui.painter(), rect, &seat);
+    }
+
+    fn player_cards(&mut self, ui: &mut Ui) {
+        let lobby = self.phase == Phase::Lobby;
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            let selected = self
+                .seat
+                .map_or(self.selected == i && p.agent.is_none() && !p.dead, |seat| {
+                    seat == i
+                });
+            let edge = if selected {
+                look::WHITE
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            let selectable =
+                self.seat.is_none() && !p.dead && p.agent.is_none() && self.phase != Phase::Over;
+            let response = look::card()
+                .inner_margin(egui::Margin::symmetric(9, 7))
+                .stroke(Stroke::new(1.5, edge))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        Self::portrait(ui, p);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            ui.add(
+                                egui::Label::new(RichText::new(&p.name).font(look::semibold(13.5)))
+                                    .truncate(),
+                            );
+                            let status = if self.phase == Phase::Over {
+                                format!("{:?}", p.role)
+                            } else if p.dead {
+                                "Out".into()
+                            } else if self.seat == Some(i) && !lobby {
+                                format!("{:?}", p.role)
+                            } else if lobby {
+                                if p.agent.is_some() || !p.pin.is_empty() {
+                                    "Joined"
+                                } else {
+                                    "Open"
+                                }
+                                .to_string()
+                            } else if p.ready {
+                                "Submitted".into()
+                            } else {
+                                "Waiting".into()
+                            };
+                            ui.weak(format!(
+                                "{}  ·  {status}",
+                                p.agent.map_or("Human", |k| k.label())
+                            ));
+                        });
+                    });
+                })
+                .response;
+            if selectable {
+                let click = ui
+                    .interact(
+                        response.rect,
+                        response.id.with(("pick", i)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &p.name));
+                if click.clicked() {
+                    self.selected = i;
+                    self.lock()
+                }
+            }
+        }
+    }
+
     fn body(&mut self, ui: &mut Ui, available: &[(BackendKind, bool)]) {
-        ui.label(self.summary());
         if let Some(mut draft) = self.proposal.take() {
-            self.public_log(ui);
             let mut n = draft.players.len();
             if ui
                 .add(egui::Slider::new(&mut n, 3..=30).text("Players"))
@@ -363,19 +472,16 @@ impl Table {
             {
                 ui.add(egui::Slider::new(count, 0..=n).text(label));
             }
-            ui.label(format!(
-                "{} villagers",
-                n.saturating_sub(draft.counts.iter().sum())
+            ui.label(Self::role_count(
+                n.saturating_sub(draft.counts.iter().sum()),
+                "villager",
             ));
             let valid = Self::valid_setup(&draft.players, draft.counts);
             if !valid {
                 ui.colored_label(ui.visuals().warn_fg_color,"Use unique names, fit all roles and keep Mafia between one and less than half the table.");
             }
             ui.weak("Renamed or reassigned seats will need to join again.");
-            if ui
-                .add_enabled(valid, Button::new("Post setup to chat"))
-                .clicked()
-            {
+            if Self::primary(ui, "Post setup to chat", valid) {
                 self.publish(draft);
                 return;
             }
@@ -387,12 +493,8 @@ impl Table {
             return;
         }
         if self.phase == Phase::Over {
-            self.public_log(ui);
             ui.heading(&self.messages.last().unwrap().1);
-            for p in &self.players {
-                ui.label(format!("{} · {:?}", p.name, p.role));
-            }
-            if ui.button("Play again").clicked() {
+            if Self::primary(ui, "Play again", true) {
                 for p in &mut self.players {
                     *p = Player {
                         name: p.name.clone(),
@@ -404,11 +506,13 @@ impl Table {
                 self.round = 0;
                 self.messages.clear();
                 self.lock();
+                return;
             }
+            self.player_cards(ui);
             return;
         }
         if let Some(i) = self.seat {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading(&self.players[i].name);
                 if self.phase != Phase::Lobby {
                     ui.strong(format!("{:?}", self.players[i].role));
@@ -423,13 +527,14 @@ impl Table {
             for report in &self.players[i].reports {
                 ui.label(report);
             }
-            self.chat(ui);
             if self.phase == Phase::Lobby {
+                self.player_cards(ui);
                 return;
             }
             ui.separator();
             if self.players[i].ready {
                 ui.label("Action submitted.");
+                self.player_cards(ui);
                 return;
             }
             ui.strong(match (&self.phase, self.players[i].role) {
@@ -450,6 +555,9 @@ impl Table {
                     self.submit(None)
                 }
             });
+            if self.seat.is_some() {
+                self.player_cards(ui);
+            }
         } else {
             let lobby = self.phase == Phase::Lobby;
             if lobby && self.batch.is_none() {
@@ -457,9 +565,7 @@ impl Table {
                     self.edit_setup();
                     return;
                 }
-                ui.label("Discuss the setup in town chat. Change the proposal here before dealing roles.");
             }
-            self.public_log(ui);
             if self.players.iter().any(|p| p.agent.is_some()) {
                 self.agent_controls(ui);
                 if self.batch.is_some() {
@@ -467,82 +573,59 @@ impl Table {
                 }
             }
             if lobby {
-                ui.label("Choose your name and set a new PIN to join pre-game chat. Use a disposable PIN.");
-                if ui
-                    .add_enabled(
-                        self.players
-                            .iter()
-                            .all(|p| p.agent.is_some() || !p.pin.is_empty()),
-                        Button::new("Deal roles & start"),
-                    )
-                    .clicked()
-                {
+                ui.weak("Choose a seat and set a disposable PIN to join.");
+                let ready = self
+                    .players
+                    .iter()
+                    .all(|p| p.agent.is_some() || !p.pin.is_empty());
+                if Self::primary(ui, "Deal roles & start", ready) {
                     self.start();
                     return;
                 }
             } else {
-                ui.label("Everyone takes a turn. A check marks a submitted action. You can return to chat until the phase ends.");
+                ui.weak("Everyone takes a turn. Return to chat until the phase ends.");
             }
-            ui.horizontal_wrapped(|ui| {
-                for i in 0..self.players.len() {
-                    let p = &self.players[i];
-                    let status = if p.dead {
-                        " · out"
-                    } else if p.ready || lobby && !p.pin.is_empty() {
-                        " ✓"
-                    } else {
-                        ""
-                    };
-                    if ui
-                        .add_enabled(
-                            !p.dead && p.agent.is_none(),
-                            Button::selectable(
-                                self.selected == i,
-                                format!(
-                                    "{}{}{status}",
-                                    p.name,
-                                    p.agent
-                                        .map_or(String::new(), |k| format!(" · {}", k.label()))
-                                ),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.selected = i;
-                        self.lock()
-                    }
-                }
-            });
-            if self.players[self.selected].dead || self.players[self.selected].agent.is_some() {
-                return;
-            }
-            ui.horizontal(|ui| {
-                let p = &self.players[self.selected];
-                ui.label(&p.name);
-                ui.add(
-                    TextEdit::singleline(&mut self.pin)
-                        .password(true)
-                        .hint_text("PIN")
-                        .char_limit(12)
-                        .id_salt(("pin", self.session)),
-                );
-                if ui
-                    .button(if p.pin.is_empty() {
-                        "Set PIN & join"
-                    } else {
-                        "Unlock"
+            let p = &self.players[self.selected];
+            if !p.dead && p.agent.is_none() {
+                let unlock = look::card()
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.strong(&p.name);
+                        ui.horizontal(|ui| {
+                            let edit = ui.add(
+                                TextEdit::singleline(&mut self.pin)
+                                    .desired_width(150.)
+                                    .password(true)
+                                    .hint_text("PIN")
+                                    .char_limit(12)
+                                    .id_salt(("pin", self.session)),
+                            );
+                            ui.button(if p.pin.is_empty() {
+                                "Set PIN & join"
+                            } else {
+                                "Unlock"
+                            })
+                            .clicked()
+                                || edit.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        })
+                        .inner
                     })
-                    .clicked()
-                {
+                    .inner;
+                if unlock {
                     self.unlock()
                 }
-            });
-            ui.colored_label(ui.visuals().warn_fg_color, &self.error);
+            }
+            if !self.error.is_empty() {
+                ui.colored_label(ui.visuals().warn_fg_color, &self.error);
+            }
+            ui.weak("Quitting clears the table.");
+            self.player_cards(ui);
         }
     }
     fn chat(&mut self, ui: &mut Ui) {
         let role = self.channel();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(!self.private, "Town chat").clicked() {
                 self.private = false;
                 self.draft.clear()
@@ -567,26 +650,42 @@ impl Table {
                     .join(", "),
             );
         }
+        let writable = self.seat.is_some() && (self.phase != Phase::Night || self.private);
+        let height = (ui.available_height() - 44.).max(60.);
         ScrollArea::vertical()
             .id_salt(("log", self.session, self.private))
-            .max_height(190.)
+            .max_height(height)
+            .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                ui.set_min_height(70.);
+                if self.messages.iter().all(|(to, _)| *to != room) {
+                    ui.weak(if self.phase == Phase::Lobby {
+                        "Discuss the player list and roles here before the deal."
+                    } else {
+                        "No messages yet."
+                    });
+                }
                 for (to, msg) in &self.messages {
                     if *to == room {
                         ui.label(msg);
                     }
                 }
             });
-        if self.phase == Phase::Night && !self.private {
-            ui.weak("Town chat opens at dawn.");
+        if !writable {
+            ui.weak(if self.phase == Phase::Night {
+                "Town chat opens at dawn."
+            } else if self.phase == Phase::Over {
+                "Game over"
+            } else {
+                "Join or unlock a seat to write."
+            });
             return;
         }
         ui.horizontal(|ui| {
             let edit = ui.add(
                 TextEdit::singleline(&mut self.draft)
                     .id_salt(("draft", self.session, self.private))
+                    .desired_width((ui.available_width() - 75.).max(80.))
                     .hint_text("Message")
                     .char_limit(500),
             );
@@ -603,6 +702,34 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_at_minimum_window_size() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut table = Table::default();
+        let mut h = Harness::builder()
+            .with_context_setup(look::install)
+            .with_size([760., 520.])
+            .build_ui(|ui| table.show(ui, &[]));
+        h.run_steps(4);
+        let chat = h.get_by_label("Pre-game discussion").rect();
+        let join = h.get_by_label("Set PIN & join").rect();
+        assert!(chat.right() < join.left() && join.right() <= 760.);
+        if let Some(dir) = std::env::var_os("SHOTS") {
+            h.render()
+                .unwrap()
+                .save(std::path::Path::new(&dir).join("mafia-lobby.png"))
+                .unwrap();
+        }
+        let card = h
+            .get_all_by_label("Player 2")
+            .max_by(|a, b| a.rect().width().total_cmp(&b.rect().width()))
+            .unwrap();
+        card.click();
+        h.run_steps(4);
+        drop(h);
+        assert_eq!(table.selected, 1);
+    }
 
     #[test]
     fn lobby_and_deal() {
@@ -672,7 +799,10 @@ mod tests {
         for i in 0..4 {
             t.seat = Some(i);
             t.private = i != 3;
-            let mut h = Harness::builder().build_ui(|ui| t.show(ui, &[]));
+            let mut h = Harness::builder()
+                .with_context_setup(look::install)
+                .with_size([960., 700.])
+                .build_ui(|ui| t.show(ui, &[]));
             h.run_steps(3);
             for (j, name) in ["Mafia chat", "Doctor chat", "Detective chat"]
                 .iter()

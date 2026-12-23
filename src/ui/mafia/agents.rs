@@ -12,46 +12,39 @@ pub(super) struct Batch {
 impl Table {
     pub(super) fn roster(players: &mut [Player], ui: &mut Ui, available: &[(BackendKind, bool)]) {
         for (i, p) in players.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                let label = ui.label(format!("#{}", i + 1));
-                ui.add(
-                    TextEdit::singleline(&mut p.name)
-                        .hint_text(format!("Player {} name", i + 1))
-                        .desired_width(180.)
-                        .char_limit(32),
-                );
-                egui::ComboBox::from_id_salt(("controller", i))
-                    .selected_text(p.agent.map_or("Human", |k| k.label()))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut p.agent, None, "Human");
-                        for &(kind, installed) in available {
-                            ui.add_enabled_ui(installed, |ui| {
-                                ui.selectable_value(&mut p.agent, Some(kind), kind.label());
+            look::card()
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        Self::portrait(ui, p);
+                        let label = ui.label(format!("#{}", i + 1));
+                        ui.add(
+                            TextEdit::singleline(&mut p.name)
+                                .hint_text(format!("Player {} name", i + 1))
+                                .desired_width(116.)
+                                .char_limit(32),
+                        );
+                        egui::ComboBox::from_id_salt(("controller", i))
+                            .width(115.)
+                            .selected_text(p.agent.map_or("Human", |k| k.label()))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut p.agent, None, "Human");
+                                for &(kind, installed) in available {
+                                    ui.add_enabled_ui(installed, |ui| {
+                                        ui.selectable_value(&mut p.agent, Some(kind), kind.label());
+                                    })
+                                    .response
+                                    .on_disabled_hover_text("Agent not installed");
+                                }
                             })
                             .response
-                            .on_disabled_hover_text("Agent not installed");
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-            });
+                            .labelled_by(label.id);
+                    });
+                });
         }
-    }
-    pub(super) fn public_log(&self, ui: &mut Ui) {
-        ScrollArea::vertical()
-            .id_salt("town")
-            .max_height(150.)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                for (_, line) in self.messages.iter().filter(|(room, _)| room.is_none()) {
-                    ui.label(line);
-                }
-            });
     }
     pub(super) fn agent_controls(&mut self, ui: &mut Ui) {
-        if !self.error.is_empty() {
-            ui.colored_label(ui.visuals().warn_fg_color, &self.error);
-        }
         if let Some(batch) = &self.batch {
             ui.label(format!("Waiting for {}…", self.players[batch.next].name));
             if ui.button("Stop agents").clicked() {
