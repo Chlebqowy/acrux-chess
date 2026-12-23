@@ -3,7 +3,7 @@
 
 use acrux::orbit::usage::UsageCommand;
 use super::{Ask, Report, Reporter, Say};
-use acrux::orbit::acp::{AcpClient, AcpEvent, ModelOption};
+use acrux::orbit::acp::{AcpClient, AcpEvent, ModelOption, kimi};
 use acrux::orbit::backend::{
     self, AgentClient, BackendKind, ClaudeClient, CodexClient, LocalClient, LocalRuntimeManager, ResumeMode,
     agy_default_models, claude_default_models,
@@ -49,21 +49,33 @@ fn careful_mode(kind: BackendKind) -> &'static str {
     }
 }
 
-/// Models known without starting the agent. Kimi's arrive with its first session.
+/// Models known without starting the agent. [`load_models`] gets Codex's and Kimi's own lists.
 pub fn known_models(kind: BackendKind) -> Vec<ModelOption> {
     match kind {
         BackendKind::Claude => claude_default_models(),
         BackendKind::Agy => agy_default_models(),
         BackendKind::Local => backend::local_default_models(),
-        BackendKind::Codex | BackendKind::Kimi => Vec::new(),
+        BackendKind::Kimi => kimi::default_models(),
+        BackendKind::Codex => Vec::new(),
     }
 }
 
-pub async fn report_codex_models(reporter: Reporter) {
-    if let Ok(cwd) = table_dir()
-        && let Ok(models) = backend::codex_models(binary(BackendKind::Codex), &cwd).await
-    {
-        reporter.send(Report::Models(BackendKind::Codex, models));
+/// Asks Codex and Kimi for their models in the background.
+pub fn load_models(rt: &tokio::runtime::Handle, reporter: &Reporter) {
+    for kind in [BackendKind::Codex, BackendKind::Kimi].into_iter().filter(|kind| installed(*kind)) {
+        let reporter = reporter.clone();
+        rt.spawn(async move {
+            let models = match (kind, table_dir()) {
+                (BackendKind::Kimi, _) => kimi::models(binary(kind)).await,
+                (_, Ok(cwd)) => backend::codex_models(binary(kind), &cwd).await,
+                (_, Err(error)) => Err(error),
+            };
+            if let Ok(models) = models
+                && !models.is_empty()
+            {
+                reporter.send(Report::Models(kind, models));
+            }
+        });
     }
 }
 
@@ -111,6 +123,10 @@ fn fold_efforts(models: Vec<ModelOption>) -> Vec<ModelOption> {
 }
 
 fn report_models(kind: BackendKind, models: Vec<ModelOption>, reporter: &Reporter) {
+    // A Kimi session only tells the efforts of its current model; `load_models` has them all.
+    if kind == BackendKind::Kimi {
+        return;
+    }
     let models = if kind == BackendKind::Agy { fold_efforts(models) } else { models };
     reporter.send(Report::Models(kind, models));
 }
@@ -262,7 +278,7 @@ async fn start(choice: &Choice, reporter: &Reporter) -> Result<Session> {
         session.client.session_set_model(&session.id, &model).await?;
     }
     if effort.is_some() {
-        session.client.set_codex_effort(effort.map(str::to_owned)).await;
+        session.client.set_effort(&session.id, effort.map(str::to_owned)).await?;
     }
     Ok(session)
 }
@@ -327,7 +343,7 @@ async fn turn(
             // The session id can change with the first turn (Codex's thread).
             AcpEvent::SessionReady { session_id, .. } => session.id = session_id,
             AcpEvent::RpcError { context, message } => match context.as_str() {
-                "session/set_model" | "session/set_mode" => bail!("{context}: {message}"),
+                "session/set_model" | "session/set_mode" | "session/set_config_option" => bail!("{context}: {message}"),
                 "JSON-RPC parse" => {}
                 _ => error = Some(message),
             },
@@ -368,6 +384,14 @@ mod tests {
         assert_eq!(efforts(BackendKind::Agy, Some("gemini-4-neon"), &folded), ["low", "high"]);
         assert!(efforts(BackendKind::Agy, None, &folded).is_empty());
         assert_eq!(backend::resolve_live_model_id(&live, "gemini-4-neon", "low"), "gemini-4-neon-low");
+    }
+
+    #[test]
+    fn kimis_models_can_be_chosen_before_its_first_move() {
+        let models = known_models(BackendKind::Kimi);
+        assert_eq!((models[0].id.as_str(), models[0].name.as_str()), ("kimi-code/k3.2-flash", "K3.2 Flash"));
+        assert_eq!(efforts(BackendKind::Kimi, Some("kimi-code/k3.2-flash"), &models), ["low", "high", "max"]);
+        assert!(efforts(BackendKind::Kimi, None, &models).is_empty());
     }
 
     #[test]

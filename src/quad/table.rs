@@ -240,11 +240,8 @@ impl Table {
         })
     }
 
-    /// Asks Codex for its models in the background.
     pub fn load_models(&self) {
-        if agent::installed(BackendKind::Codex) {
-            self.rt.spawn(agent::report_codex_models(self.reporter.clone()));
-        }
+        agent::load_models(self.rt.handle(), &self.reporter);
     }
 
     pub fn wake(&self) -> &Arc<dyn Fn() + Send + Sync> {
@@ -983,6 +980,25 @@ mod tests {
     }
 
     /// `cargo test --lib real_agents -- --ignored --nocapture`
+    #[test]
+    #[ignore = "asks Kimi Code, which uses the plan"]
+    fn real_kimi_moves() {
+        let mut t = table();
+        t.set_seat(Side::Blue, Seat::Agent {
+            kind: BackendKind::Kimi,
+            model: Some("kimi-code/k3.2-flash".into()),
+            effort: Some("low".into()),
+        });
+        t.play_human("h2h3").unwrap();
+        let started = Instant::now();
+        while t.game().played().len() < 2 {
+            t.tick();
+            assert!(started.elapsed() < Duration::from_secs(400) && t.trouble().is_none(), "{:?} {:?}", t.trouble(), t.log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("{:?} {:?}", started.elapsed(), t.log());
+    }
+
     #[test]
     #[ignore = "asks Claude Code, which uses the plan"]
     fn real_agents_negotiate() {

@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 # Agent backends (`acrux::orbit`) and the palette, linked the way Meissa does it.
-acrux = { package = "acrux-ai", git = "https://github.com/Chlebqowy/acrux", rev = "1a285495192c6aa2c46898e511666105bd9ca566" }
+acrux = { package = "acrux-ai", git = "https://github.com/Chlebqowy/acrux", rev = "0b63d6fb55c11cd019b16ce70ee13cd5371cd850" }
 # Move generation (MIT). Checked against published perft counts in `src/game/tests.rs`.
 cozy-chess = "0.3.4"
 anyhow = "1"

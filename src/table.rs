@@ -220,11 +220,8 @@ impl Table {
         })
     }
 
-    /// Asks Codex for its models in the background.
     pub fn load_models(&self) {
-        if agent::installed(BackendKind::Codex) {
-            self.rt.spawn(agent::report_codex_models(self.reporter.clone()));
-        }
+        agent::load_models(self.rt.handle(), &self.reporter);
     }
 
     pub fn runtime(&self) -> &tokio::runtime::Handle {
