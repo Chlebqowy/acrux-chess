@@ -24,6 +24,8 @@ Agents receive public game information, their own role, reports and visible chat
 At night, Mafia vote for a victim, doctors protect a player and detectives privately
 learn whether someone belongs to the Mafia. Each special role has its own members-only
 chat. Everyone takes a turn, including villagers who choose **Skip & pass**.
+Press **S** to skip or type the number on a target button to vote or use a night action.
+With 10 or more seats use two digits (for example **03**). Shortcuts pause while typing in chat.
 During the day, discuss in town chat and vote to eliminate a player. The most votes win
 and ties spare everyone. Town wins when all Mafia are out. Mafia win at parity.
 

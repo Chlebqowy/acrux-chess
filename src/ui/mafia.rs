@@ -1,7 +1,6 @@
 //! Shared-device Mafia. Only the unlocked seat can read its role or act.
 mod agents;
 mod persistence;
-pub(super) use persistence::Saved;
 use super::speech::Speech;
 use super::{art::paint_player, look};
 use crate::player::Seat;
@@ -10,9 +9,9 @@ use Role::*;
 use acrux::orbit::backend::BackendKind;
 use egui::{RichText, Stroke, vec2};
 use egui::{ScrollArea, TextEdit, Ui};
+pub(super) use persistence::Saved;
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 enum Role {
     #[default]
     Villager,
@@ -21,8 +20,7 @@ enum Role {
     Detective,
 }
 
-#[derive(Default)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Player {
     name: String,
     seat: Seat,
@@ -37,8 +35,7 @@ struct Player {
     reports: Vec<String>,
 }
 
-#[derive(Default, PartialEq, Debug)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 enum Phase {
     #[default]
     Lobby,
@@ -78,6 +75,8 @@ pub(super) struct Table {
     private: bool,
     #[serde(skip)]
     draft: String,
+    #[serde(skip)]
+    vote_prefix: Option<usize>,
 }
 
 impl Default for Table {
@@ -100,6 +99,7 @@ impl Default for Table {
             error: String::new(),
             private: false,
             draft: String::new(),
+            vote_prefix: None,
         };
         t.resize(7);
         t
@@ -295,6 +295,7 @@ impl Table {
 
     pub(super) fn lock(&mut self) {
         self.session += 1;
+        self.vote_prefix = None;
         self.seat = None;
         self.private = false;
         self.draft.clear();
@@ -389,6 +390,66 @@ impl Table {
                 },
                 _ => false,
             }
+    }
+    fn action_key(&mut self, ui: &Ui) -> bool {
+        use egui::{Event, Key};
+        if ui.ctx().egui_wants_keyboard_input() || egui::Popup::is_any_open(ui.ctx()) {
+            self.vote_prefix = None;
+            return false;
+        }
+        let keys = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() => Some(*key),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        for key in keys {
+            if key == Key::S {
+                self.submit(None);
+                return true;
+            }
+            let digits = [
+                Key::Num0,
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ];
+            let Some(digit) = digits.iter().position(|k| *k == key) else {
+                self.vote_prefix = None;
+                continue;
+            };
+            let number = if self.players.len() < 10 {
+                digit
+            } else if let Some(first) = self.vote_prefix.take() {
+                first * 10 + digit
+            } else {
+                self.vote_prefix = (digit <= self.players.len() / 10).then_some(digit);
+                continue;
+            };
+            if (1..=self.players.len()).contains(&number)
+                && self.seat.is_some_and(|i| self.legal(i, number - 1))
+            {
+                self.submit(Some(number - 1));
+                return true;
+            }
+        }
+        false
     }
     fn submit(&mut self, target: Option<usize>) {
         let Some(i) = self.seat else { return };
@@ -701,9 +762,23 @@ impl Table {
             if self.agents_waiting() {
                 ui.weak("Submitting also runs the remaining agent turns this phase.");
             }
+            if self.action_key(ui) {
+                ui.ctx().request_repaint();
+                return;
+            }
+            let width = if self.players.len() >= 10 { 2 } else { 1 };
+            if let Some(first) = self.vote_prefix {
+                ui.weak(format!("Target {first}_ · Esc cancels"));
+            } else {
+                ui.weak("Type a target number or press S to skip.");
+            }
             ui.horizontal_wrapped(|ui| {
                 for j in 0..self.players.len() {
-                    if self.legal(i, j) && ui.button(&self.players[j].name).clicked() {
+                    if self.legal(i, j)
+                        && ui
+                            .button(format!("{:0width$} · {}", j + 1, self.players[j].name))
+                            .clicked()
+                    {
                         self.submit(Some(j));
                         ui.ctx().request_repaint();
                         return;
@@ -1178,6 +1253,33 @@ mod tests {
         h.run_steps(4);
         drop(h);
         assert_eq!(table.selected, 1);
+    }
+
+    #[test]
+    fn keyboard_votes_and_skips() {
+        use egui_kittest::Harness;
+        for (size, keys, target) in [
+            (7, vec![egui::Key::Num2], Some(1)),
+            (12, vec![egui::Key::Num1, egui::Key::Num2], Some(11)),
+            (7, vec![egui::Key::S], None),
+        ] {
+            let mut t = Table::default();
+            t.resize(size);
+            t.phase = Phase::Day;
+            t.seat = Some(0);
+            let models = models();
+            let mut speech = Speech::default();
+            let mut h = Harness::builder()
+                .with_context_setup(look::install)
+                .build_ui(|ui| t.show(ui, &[], &models, &mut speech));
+            for key in keys {
+                h.key_press(key);
+                h.run_steps(2);
+            }
+            drop(h);
+            assert!(t.players[0].ready);
+            assert_eq!(t.players[0].target, target);
+        }
     }
 
     #[test]
