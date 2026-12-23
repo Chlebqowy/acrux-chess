@@ -669,6 +669,27 @@ mod tests {
     }
 
     #[test]
+    fn four_player_mode_switches_to_last_man_standing_and_persists() {
+        use crate::quad::Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        for label in ["+ New tab", "Four players"] {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+        }
+        assert_eq!(h.state().as_ref().unwrap().tabs[1].quad.as_ref().unwrap().table.mode(), Mode::Points);
+        h.get_by_label("Last man standing").click();
+        h.run_steps(4);
+        assert_eq!(h.state().as_ref().unwrap().tabs[1].quad.as_ref().unwrap().table.mode(), Mode::LastManStanding);
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            h.render().unwrap().save(Path::new(&folder).join("quad-lms.png")).unwrap();
+        }
+        drop(h);
+        let h = window(dir.path().into());
+        assert_eq!(h.state().as_ref().unwrap().tabs[1].quad.as_ref().unwrap().table.mode(), Mode::LastManStanding);
+    }
+
+    #[test]
     fn a_new_tab_can_be_chosen_with_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = window(dir.path().into());

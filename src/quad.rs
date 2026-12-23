@@ -730,12 +730,23 @@ pub struct Played {
     pub legal: bool,
 }
 
+/// How a four-player game is won.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Mode {
+    /// Free-for-all by points (chess.com FFA).
+    #[default]
+    Points,
+    /// Last player standing wins.
+    LastManStanding,
+}
+
 #[derive(Debug, Clone)]
 pub struct Game {
     /// The start and the position after every turn.
     positions: Vec<Position>,
     played: Vec<Played>,
     end: Option<End>,
+    mode: Mode,
 }
 
 impl Default for Game {
@@ -745,12 +756,37 @@ impl Default for Game {
 }
 
 impl Game {
+    pub fn with_mode(mode: Mode) -> Self {
+        Self::from_position_with_mode(Position::default(), mode)
+    }
+
     fn from_position(position: Position) -> Self {
-        Self { positions: vec![position], played: Vec::new(), end: None }
+        Self::from_position_with_mode(position, Mode::Points)
+    }
+
+    pub(crate) fn from_position_with_mode(position: Position, mode: Mode) -> Self {
+        Self { positions: vec![position], played: Vec::new(), end: None, mode }
     }
 
     pub fn from_fen4(text: &str) -> Result<Self, String> {
         Position::from_fen4(text).map(Self::from_position)
+    }
+
+    pub fn from_fen4_with_mode(text: &str, mode: Mode) -> Result<Self, String> {
+        Position::from_fen4(text).map(|p| Self::from_position_with_mode(p, mode))
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+    }
+
+    /// Whether the player to move can claim a win by resigning (only in points mode).
+    pub fn can_claim(&self) -> bool {
+        self.mode == Mode::Points && self.position().can_claim()
     }
 
     pub fn position(&self) -> &Position {
@@ -791,7 +827,7 @@ impl Game {
         }
         let position = self.position();
         if text.eq_ignore_ascii_case("resign") {
-            let shown = if position.can_claim() { "claims the win" } else { "resigns" };
+            let shown = if self.can_claim() { "claims the win" } else { "resigns" };
             let mut next = position.clone();
             let effects = next.give_up();
             self.push(None, shown.into(), next, effects, true);
@@ -877,6 +913,11 @@ impl Game {
         self.played.iter().flat_map(|p| &p.effects.fell).find(|(s, _)| *s == side).map(|(_, why)| *why)
     }
 
+    /// The 1-indexed ply on which `side` was eliminated, or `None` if still alive (or out before the start).
+    pub fn fell_on(&self, side: Side) -> Option<usize> {
+        self.played.iter().enumerate().find(|(_, p)| p.effects.fell.iter().any(|(s, _)| *s == side)).map(|(n, _)| n + 1)
+    }
+
     /// With what a draw is worth to those who were still playing.
     pub fn score(&self, side: Side) -> i32 {
         let position = self.position();
@@ -884,23 +925,64 @@ impl Game {
         position.points(side) + if drawn { DRAW } else { 0 }
     }
 
-    /// Those with the most points once the game is over; several if they are equal.
+    /// Standing rank (1 = best) under the current mode.
+    pub fn place(&self, side: Side) -> usize {
+        match self.mode {
+            Mode::Points => {
+                let mine = self.score(side);
+                1 + Side::ALL.into_iter().filter(|s| self.score(*s) > mine).count()
+            }
+            Mode::LastManStanding => {
+                let key = |s: Side| {
+                    if self.position().alive(s) {
+                        (2u8, usize::MAX)
+                    } else if let Some(ply) = self.fell_on(s) {
+                        (1u8, ply)
+                    } else {
+                        (0u8, 0)
+                    }
+                };
+                let mine = key(side);
+                1 + Side::ALL.into_iter().filter(|s| key(*s) > mine).count()
+            }
+        }
+    }
+
+    /// Those who won once the game is over (most points, or last standing / all survivors in a draw).
     pub fn winners(&self) -> Vec<Side> {
         if self.end.is_none() {
             return Vec::new();
         }
-        let best = Side::ALL.map(|s| self.score(s)).into_iter().max();
-        Side::ALL.into_iter().filter(|s| Some(self.score(*s)) == best).collect()
+        match self.mode {
+            Mode::Points => {
+                let best = Side::ALL.map(|s| self.score(s)).into_iter().max();
+                Side::ALL.into_iter().filter(|s| Some(self.score(*s)) == best).collect()
+            }
+            Mode::LastManStanding => Side::ALL.into_iter().filter(|s| self.position().alive(*s)).collect(),
+        }
     }
 
-    /// "Red wins with 45 points: only one player is left".
+    /// "Red wins with 45 points. Only one player is left" or "Red wins. Only one player is left".
     pub fn result(&self) -> Option<String> {
         let end = self.end?;
         let winners = self.winners();
         let names: Vec<_> = winners.iter().map(|s| s.name()).collect();
-        let points = winners.first().map_or(0, |s| self.score(*s));
-        let verb = if winners.len() == 1 { "wins" } else { "share the win" };
-        Some(format!("{} {verb} with {points} points. {}", names.join(" and "), end.text()))
+        match self.mode {
+            Mode::Points => {
+                let points = winners.first().map_or(0, |s| self.score(*s));
+                let verb = if winners.len() == 1 { "wins" } else { "share the win" };
+                Some(format!("{} {verb} with {points} points. {}", names.join(" and "), end.text()))
+            }
+            Mode::LastManStanding => {
+                let head = match &names[..] {
+                    [one] => format!("{one} wins"),
+                    [a, b] => format!("Draw between {a} and {b}"),
+                    many if !many.is_empty() => format!("Draw between {} and {}", many[..many.len() - 1].join(", "), many[many.len() - 1]),
+                    _ => "Draw".to_owned(),
+                };
+                Some(format!("{head}. {}", end.text()))
+            }
+        }
     }
 }
 

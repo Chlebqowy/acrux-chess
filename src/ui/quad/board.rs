@@ -4,7 +4,7 @@ use super::voice::Pronounced;
 use super::{OUT, View, color};
 use crate::quad::review::Judged;
 use crate::quad::table::{Seat, Table};
-use crate::quad::{Fall, Game, Move, Position, SIZE, Side, Square};
+use crate::quad::{Fall, Game, Mode, Move, Position, SIZE, Side, Square};
 use crate::review::Verdict;
 use crate::ui::art::paint_tinted;
 use crate::ui::board::{CHECK, DARK, DOT, LAST, LIGHT, MARK, PICKED, paint_aside, paint_mark};
@@ -366,6 +366,27 @@ fn corner(ui: &Ui, game: &Game, position: &Position, side: Side, points: i32, se
         painter.galley(center - galley.size() / 2.0, galley, color);
     };
     line(0.2, cell * 0.36, side.name().into(), tint);
-    line(0.53, cell * 0.85, points.to_string(), if alive { WHITE } else { OUT });
-    line(0.84, cell * 0.3, seat.name(), ui.visuals().weak_text_color());
+    match game.mode() {
+        Mode::Points => {
+            line(0.53, cell * 0.85, points.to_string(), if alive { WHITE } else { OUT });
+            line(0.84, cell * 0.3, seat.name(), ui.visuals().weak_text_color());
+        }
+        Mode::LastManStanding => {
+            let winners = game.winners();
+            let status = if winners.contains(&side) {
+                if winners.len() == 1 { "Winner" } else { "Draw" }
+            } else if !alive {
+                "Out"
+            } else if position.in_check(side) {
+                "Check"
+            } else if position.turn() == side && game.end().is_none() {
+                "Turn"
+            } else {
+                "In"
+            };
+            let status_color = if !alive { OUT } else if winners.contains(&side) || position.turn() == side && game.end().is_none() { tint } else { WHITE };
+            line(0.53, cell * 0.56, status.into(), status_color);
+            line(0.84, cell * 0.3, seat.name(), ui.visuals().weak_text_color());
+        }
+    }
 }

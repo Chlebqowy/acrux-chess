@@ -193,6 +193,31 @@ fn the_most_points_win_not_the_last_king() {
 }
 
 #[test]
+fn last_man_standing_ignores_points_and_ranks_by_survival() {
+    let mut start = position(Side::Red, "RKh1 RPd2 BKa7 YKg14 GKn8");
+    start.points = [3, 90, 0, 5];
+    let mut game = Game::from_position_with_mode(start, Mode::LastManStanding);
+    assert!(!game.can_claim());
+    play(&mut game, "d2d3 resign resign resign");
+    assert_eq!((game.end(), game.winners()), (Some(End::Last), vec![Side::Red]));
+    assert_eq!(game.result().as_deref(), Some("Red wins. Only one player is left"));
+    assert_eq!(Side::ALL.map(|s| game.place(s)), [1, 4, 3, 2]);
+    // Resigning never claims a win, even with a big points lead.
+    let mut claim_test = position(Side::Red, "RKh1 RPd2 BKa7 BPb5");
+    claim_test.points = [50, 0, 0, 0];
+    let mut lms = Game::from_position_with_mode(claim_test, Mode::LastManStanding);
+    assert!(!lms.can_claim());
+    play(&mut lms, "resign");
+    assert_eq!((lms.winners(), lms.played()[0].shown.as_str()), (vec![Side::Blue], "resigns"));
+    // Draws share the result among survivors.
+    let mut drawn = Game::from_position_with_mode(position(Side::Red, "RKh1 BKa7 BPg2 GKn8"), Mode::LastManStanding);
+    play(&mut drawn, "h1g2");
+    assert_eq!(drawn.end(), Some(End::OnlyKings));
+    assert_eq!(drawn.winners(), vec![Side::Red, Side::Blue, Side::Green]);
+    assert_eq!(drawn.result().as_deref(), Some("Draw between Red, Blue and Green. Only kings are left"));
+}
+
+#[test]
 fn a_win_can_be_claimed_with_more_than_a_king_ahead() {
     for (lead, claims) in [(20, false), (21, true)] {
         let mut start = position(Side::Red, "RKh1 RPd2 BKa7 BPb5");

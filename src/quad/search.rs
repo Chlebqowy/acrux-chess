@@ -9,7 +9,7 @@
 
 use super::board::{self, Board, Changes, EMPTY, Step, kind_of, side_of};
 use super::net::Sums;
-use super::{DRAW, Game, KING, Move, Side};
+use super::{DRAW, Game, KING, Mode, Move, Side};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -149,7 +149,7 @@ impl Engine {
         let board = Board::from(position);
         let legal: Vec<Step> = position.legal().iter().filter(|m| only.is_none_or(|o| o == **m)).map(|m| Step { from: board::at(m.from), to: board::at(m.to) }).collect();
         let first = *legal.first()?;
-        if only.is_none() && position.can_claim() {
+        if only.is_none() && game.can_claim() {
             return Some(Thought { mv: None, value: WON, depth: 0, nodes: 0 });
         }
         if only.is_none() && legal.len() == 1 {
@@ -160,10 +160,12 @@ impl Engine {
         let mut path: Vec<u64> = game.positions.iter().rev().skip(1).take(position.quiet.into()).map(|p| Board::from(p).key).collect();
         path.reverse();
         let done = AtomicBool::new(false);
+        let mode = game.mode();
         let worker = |number| Worker {
             engine: self,
             root: board.turn,
             ally,
+            mode,
             path: path.clone(),
             frames: vec![Frame::default(); PLIES + 1],
             killers: [[Step::NONE; 2]; PLIES + 1],
@@ -204,6 +206,7 @@ struct Worker<'a> {
     /// Whom it thinks for.
     root: usize,
     ally: Option<usize>,
+    mode: Mode,
     /// The positions before this one that could come again.
     path: Vec<u64>,
     frames: Vec<Frame>,
@@ -278,12 +281,13 @@ impl Worker<'_> {
             }
             frame.ready = true;
         }
-        let mine = self.frames[ply].sums.judge(board, self.root).clamp(-WON / 2, WON / 2);
+        let use_points = self.mode == Mode::Points;
+        let mine = self.frames[ply].sums.judge(board, self.root, use_points).clamp(-WON / 2, WON / 2);
         match self.ally {
             None => mine,
             // Nobody wants to be left alone with the others.
             Some(ally) if !board.lives(ally) => (mine + STANDINGS[1]) / 2,
-            Some(ally) => (mine + self.frames[ply].allied.judge(board, ally).clamp(-WON / 2, WON / 2)) / 2,
+            Some(ally) => (mine + self.frames[ply].allied.judge(board, ally, use_points).clamp(-WON / 2, WON / 2)) / 2,
         }
     }
 
@@ -296,6 +300,20 @@ impl Worker<'_> {
     fn standing(&self, board: &Board, more: i32, ply: usize) -> i32 {
         let mine = Self::standing_of(self.root, board, more, ply);
         self.ally.map_or(mine, |ally| (mine + Self::standing_of(ally, board, more, ply)) / 2)
+    }
+
+    fn lms_outcome(&self, board: &Board, drawn: bool, ply: usize) -> i32 {
+        let of = |side: usize| {
+            if !board.lives(side) {
+                ply as i32 - WON
+            } else if drawn {
+                0
+            } else {
+                WON - ply as i32
+            }
+        };
+        let mine = of(self.root);
+        self.ally.map_or(mine, |ally| (mine + of(ally)) / 2)
     }
 
     fn standing_of(side: usize, board: &Board, more: i32, ply: usize) -> i32 {
@@ -315,6 +333,18 @@ impl Worker<'_> {
 
     /// The value if the game is over, or as good as over.
     fn ended(&self, board: &Board, ply: usize) -> Option<i32> {
+        if self.mode == Mode::LastManStanding {
+            if board.living() <= 1 {
+                return Some(self.lms_outcome(board, false, ply));
+            }
+            if board.bare() {
+                return Some(self.lms_outcome(board, true, ply));
+            }
+            if !board.lives(self.root) && self.ally.is_none_or(|a| !board.lives(a)) {
+                return Some(ply as i32 - WON);
+            }
+            return None;
+        }
         if board.living() <= 1 {
             return Some(self.standing(board, 0, ply));
         }
@@ -374,7 +404,10 @@ impl Worker<'_> {
             }
             // Whoever can repeat a position once can do it again.
             if self.path.iter().rev().take(64).any(|k| *k == board.key) {
-                return self.standing(&board, DRAW, ply);
+                return match self.mode {
+                    Mode::Points => self.standing(&board, DRAW, ply),
+                    Mode::LastManStanding => self.lms_outcome(&board, true, ply),
+                };
             }
             if ply >= PLIES - 1 {
                 return self.judge(&board, ply);
@@ -504,10 +537,18 @@ impl Worker<'_> {
         }
     }
 
-    /// The table is shared by games for all four players, and what is ahead depends on the points.
+    /// The table is shared by games for all four players and both modes; in points mode what is ahead depends on points.
     fn key(&self, board: &Board) -> u64 {
-        let points = board.points.iter().fold((self.ally.map_or(0, |a| a + 1) * 4 + self.root) as u64 + 1, |k, p| (k ^ *p as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
-        board.key ^ points
+        let base = ((self.mode as usize * 20 + self.ally.map_or(0, |a| a + 1) * 4 + self.root) as u64 + 1)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(29);
+        match self.mode {
+            Mode::Points => {
+                let points = board.points.iter().fold(base, |k, p| (k ^ *p as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
+                board.key ^ points
+            }
+            Mode::LastManStanding => board.key ^ base,
+        }
     }
 
     /// Only captures, until it is quiet. Any of the others may be the one who takes something from the one it
@@ -603,6 +644,8 @@ mod tests {
         let mut start = position(Side::Red, "RKh1 RPd2 BKa7 BPb5");
         start.points = [21, 0, 0, 0];
         assert!(think(&Game::from_position(start.clone()), 50).mv.is_none());
+        // In last man standing, resigning never claims a win.
+        assert!(think(&Game::from_position_with_mode(start.clone(), Mode::LastManStanding), 50).mv.is_some());
         start.points = [20, 0, 0, 0];
         assert!(think(&Game::from_position(start), 50).mv.is_some());
     }

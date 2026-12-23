@@ -147,15 +147,17 @@ impl Sums {
     }
 
     /// How good the position is for `viewer`, in hundredths of a pawn.
-    pub fn judge(&self, board: &Board, viewer: usize) -> i32 {
+    pub fn judge(&self, board: &Board, viewer: usize, use_points: bool) -> i32 {
         let net = &**NET;
         let mut seen = [0_i16; SECOND_IN];
         for n in 0..4 {
             seen[FIRST + n] = if board.lives((viewer + n) % 4) { MOST as i16 } else { 0 };
         }
-        for n in 1..4 {
-            let ahead = board.points[viewer] - board.points[(viewer + n) % 4];
-            seen[FIRST + 3 + n] = ahead.clamp(-MOST, MOST) as i16;
+        if use_points {
+            for n in 1..4 {
+                let ahead = board.points[viewer] - board.points[(viewer + n) % 4];
+                seen[FIRST + 3 + n] = ahead.clamp(-MOST, MOST) as i16;
+            }
         }
         for n in 0..FIRST {
             seen[n] = (self.0[n] >> SHIFT).clamp(0, MOST) as i16;
@@ -231,7 +233,7 @@ mod tests {
         let position = Position::default();
         let judge = |position: &Position, viewer| {
             let board = Board::from(position);
-            Sums::of(&board, viewer).judge(&board, viewer)
+            Sums::of(&board, viewer).judge(&board, viewer, true)
         };
         let start = judge(&position, 0);
         assert!((1..4).all(|viewer| judge(&position, viewer) == start));

@@ -6,7 +6,7 @@
 
 use super::prompt::{self, Idea, Scene, To, read_answer};
 use super::search::{Engine, Thought};
-use super::{Fall, Game, Played, Position, Side};
+use super::{Fall, Game, Mode, Played, Position, Side};
 use crate::player::{Ask, Report, Reporter, Say, Worker, agent};
 use crate::table::{Commentary, Voice};
 use crate::usage::Usage;
@@ -173,6 +173,8 @@ struct Saved {
     /// Where it began, if not from the usual position.
     #[serde(default)]
     start: Option<String>,
+    #[serde(default)]
+    mode: Mode,
     seats: [Seat; 4],
     moves: Vec<String>,
     stepping: bool,
@@ -443,6 +445,21 @@ impl Table {
 
     pub fn game(&self) -> &Game {
         &self.game
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.game.mode()
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.game.mode() == mode {
+            return;
+        }
+        self.stop();
+        // The agents were briefed on the other mode's rules.
+        self.workers = [const { None }; 4];
+        self.game.set_mode(mode);
+        self.changes += 1;
     }
 
     pub fn seat(&self, side: Side) -> &Seat {
@@ -919,14 +936,25 @@ impl Table {
         let mark = |p: &Played| if p.legal { "" } else { "!" };
         let moves = self.game.played().iter().map(|p| p.mv.map_or("resign".into(), |m| format!("{}{m}", mark(p)))).collect();
         let start = Some(&self.game.positions()[0]).filter(|p| **p != Position::default()).map(Position::fen4);
-        let saved = Saved { start, seats: self.seats.clone(), moves, stepping: self.stepping, log: self.log.clone(), talk: self.talk.clone() };
+        let saved = Saved {
+            start,
+            mode: self.game.mode(),
+            seats: self.seats.clone(),
+            moves,
+            stepping: self.stepping,
+            log: self.log.clone(),
+            talk: self.talk.clone(),
+        };
         serde_json::to_string(&saved).unwrap_or_default()
     }
 
     /// Takes over a saved game. Machines wait for a go.
     pub fn load(&mut self, text: &str) -> Result<(), String> {
         let saved: Saved = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let mut game = saved.start.as_deref().map_or_else(|| Ok(Game::default()), Game::from_fen4)?;
+        let mut game = saved
+            .start
+            .as_deref()
+            .map_or_else(|| Ok(Game::with_mode(saved.mode)), |fen| Game::from_fen4_with_mode(fen, saved.mode))?;
         for mv in &saved.moves {
             match mv.strip_prefix('!') {
                 Some(mv) => game.play_unchecked(mv)?,
@@ -948,7 +976,11 @@ impl Table {
 impl Table {
     /// The moves as chess.com writes them for four, with all that was said.
     pub fn pgn4(&self) -> String {
-        let mut out = String::from("[Site \"Acrux Chess\"]\n[Variant \"FFA\"]\n");
+        let variant = match self.game.mode() {
+            Mode::Points => "FFA",
+            Mode::LastManStanding => "Last Man Standing",
+        };
+        let mut out = format!("[Site \"Acrux Chess\"]\n[Variant \"{variant}\"]\n");
         for side in Side::ALL {
             out += &format!("[{} \"{}\"]\n", side.name(), self.seat(side).name().replace('"', "'"));
         }
@@ -956,8 +988,11 @@ impl Table {
             out += &format!("[StartFen4 \"{}\"]\n", self.game.positions()[0].fen4());
         }
         if self.game.end().is_some() {
-            let points = Side::ALL.map(|s| format!("{}: {}", s.name(), self.game.score(s))).join(" - ");
-            out += &format!("[Result \"{points}\"]\n");
+            let result = match self.game.mode() {
+                Mode::Points => Side::ALL.map(|s| format!("{}: {}", s.name(), self.game.score(s))).join(" - "),
+                Mode::LastManStanding => self.game.result().unwrap_or_default(),
+            };
+            out += &format!("[Result \"{result}\"]\n");
         }
         let mut n = 0;
         for (number, round) in rounds(&self.game).into_iter().enumerate() {
@@ -996,11 +1031,12 @@ pub fn rounds(game: &Game) -> Vec<&[Played]> {
 }
 
 /// "Blue is out: checkmate by Red".
-pub fn farewell(side: Side, why: Fall) -> String {
+pub fn farewell(side: Side, why: Fall, mode: Mode) -> String {
     let how = match why {
         Fall::Mated { by } => format!("checkmate by {}", by.name()),
         Fall::Taken { by } => format!("{} took the king", by.name()),
-        Fall::Stalemated => "stalemate, for 20 points".into(),
+        Fall::Stalemated if mode == Mode::Points => "stalemate, for 20 points".into(),
+        Fall::Stalemated => "stalemate".into(),
         Fall::Resigned => "gave up".into(),
     };
     format!("{} is out: {how}", side.name())
@@ -1400,5 +1436,21 @@ mod tests {
         let mut back = table();
         back.load(&t.save()).unwrap();
         assert_eq!(back.talk, t.talk);
+    }
+
+    #[test]
+    fn last_man_standing_mode_saves_loads_and_writes_pgn4() {
+        let mut t = table();
+        assert_eq!(t.mode(), Mode::Points);
+        t.set_mode(Mode::LastManStanding);
+        assert_eq!(t.mode(), Mode::LastManStanding);
+        assert!(t.pgn4().contains("[Variant \"Last Man Standing\"]"));
+        let mut back = table();
+        back.load(&t.save()).unwrap();
+        assert_eq!(back.mode(), Mode::LastManStanding);
+        // Saves from before Mode existed still load as Points.
+        let legacy = t.save().replace(r#","mode":"LastManStanding""#, "");
+        back.load(&legacy).unwrap();
+        assert_eq!(back.mode(), Mode::Points);
     }
 }

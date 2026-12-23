@@ -2,7 +2,7 @@
 //! everyone else, so a move that relies on a deal with someone may look like a mistake.
 
 use super::search::Engine;
-use super::{Game, Move};
+use super::{Game, Mode, Move};
 use crate::review::Verdict;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -34,6 +34,7 @@ impl Drop for Running {
 
 #[derive(Default)]
 pub struct Review {
+    mode: Mode,
     judged: Vec<Option<Judged>>,
     running: Option<Running>,
     engine: Option<Arc<Engine>>,
@@ -47,6 +48,11 @@ impl Review {
 
     /// Judges what is new, one move after the other. Call it every frame.
     pub fn follow(&mut self, game: &Game, wake: &Arc<dyn Fn() + Send + Sync>) {
+        if self.mode != game.mode() {
+            self.mode = game.mode();
+            self.judged.clear();
+            self.running = None;
+        }
         let same = |ply: usize, mv: Move| game.played().get(ply).is_some_and(|p| p.mv == Some(mv));
         if let Some(running) = self.running.take() {
             match running.result.try_recv() {
@@ -71,7 +77,7 @@ impl Review {
         let todo = game.played().iter().enumerate().find(|(n, p)| p.mv.is_some() && self.judged.get(*n).is_none_or(Option::is_none));
         let Some((ply, mv)) = todo.and_then(|(n, p)| Some((n, p.mv?))) else { return };
         let engine = Arc::clone(self.engine.get_or_insert_with(|| Arc::new(Engine::new(1, 32))));
-        let before = Game::from_position(game.positions()[ply].clone());
+        let before = Game::from_position_with_mode(game.positions()[ply].clone(), game.mode());
         let legal = game.played()[ply].legal;
         let (tx, result) = mpsc::channel();
         let (stop, wake) = (Arc::new(AtomicBool::new(false)), Arc::clone(wake));

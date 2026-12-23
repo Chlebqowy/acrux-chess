@@ -1,6 +1,6 @@
 //! What agents are told in a game for four.
 
-use super::{Fall, Game, Move, Side, Square, table};
+use super::{Fall, Game, Mode, Move, Side, Square, table};
 use crate::table::Commentary;
 use std::fmt::Write;
 
@@ -25,7 +25,7 @@ pub struct Scene<'a> {
 /// How many of the older messages are repeated each time.
 const REMEMBERED: usize = 40;
 
-const RULES: &str = "The board has 14 files (a to n) and 14 ranks, without the 3x3 corners, so a1 to c3, l1 to n3, a12 to c14 and l12 to \
+const RULES_POINTS: &str = "The board has 14 files (a to n) and 14 ranks, without the 3x3 corners, so a1 to c3, l1 to n3, a12 to c14 and l12 to \
     n14 don't exist. Red starts at the bottom and moves up, Blue at the left and moves right, Yellow at the top and moves \
     down, Green at the right and moves left. Turns go Red, Blue, Yellow, Green.\n\n\
     Rules that differ from ordinary chess:\n\
@@ -38,6 +38,19 @@ const RULES: &str = "The board has 14 files (a to n) and 14 ranks, without the 3
     - A pawn becomes a queen on the eighth rank as its owner counts, in the middle of the board. Such a queen is worth 1 point.\n\
     - A pawn that went two squares can be taken en passant by anyone until its owner's next turn.\n\
     - Threefold repetition, fifty moves without progress and bare kings end the game, with 10 points for each player left.\n\n";
+
+const RULES_LMS: &str = "The board has 14 files (a to n) and 14 ranks, without the 3x3 corners, so a1 to c3, l1 to n3, a12 to c14 and l12 to \
+    n14 don't exist. Red starts at the bottom and moves up, Blue at the left and moves right, Yellow at the top and moves \
+    down, Green at the right and moves left. Turns go Red, Blue, Yellow, Green.\n\n\
+    Rules that differ from ordinary chess:\n\
+    - Last player standing wins: eliminate the other kings while keeping yours alive. Points do not decide the winner.\n\
+    - Checkmate puts that player out and the others play on. It counts once the mated player's turn comes. A king that \
+    somebody else's move exposed can simply be taken, putting that player out too.\n\
+    - A player who is out leaves its pieces on the board. They don't move or attack, and just stand in the way.\n\
+    - A stalemated player is out, and the others play on.\n\
+    - A pawn becomes a queen on the eighth rank as its owner counts, in the middle of the board.\n\
+    - A pawn that went two squares can be taken en passant by anyone until its owner's next turn.\n\
+    - Threefold repetition, fifty moves without progress and bare kings end the game in a draw among the players still in.\n\n";
 
 const TALK: &str = "Talking to the other players:\n\
     - To say something, add a line of its own for each message: TO BLUE: <message>. TO BLUE, GREEN: reaches those two, TO ALL: \
@@ -62,13 +75,17 @@ pub fn briefing(scene: &Scene, engine: bool) -> String {
     let me = scene.me.name();
     let list: Vec<_> =
         Side::ALL.into_iter().filter(|s| *s != scene.me).map(|s| format!("{} is {}", s.name(), scene.players[s as usize])).collect();
+    let (mode_name, rules) = match scene.game.mode() {
+        Mode::Points => ("free-for-all", RULES_POINTS),
+        Mode::LastManStanding => ("last player standing", RULES_LMS),
+    };
     let mut out = if engine {
-        format!("This is a game of four-player chess, free-for-all. {me} is played by a chess engine, and you are its voice and its diplomat: \
+        format!("This is a game of four-player chess, {mode_name}. {me} is played by a chess engine, and you are its voice and its diplomat: \
                  the engine finds the moves, you talk to the others and decide whose side it is on. ")
     } else {
-        format!("You are playing four-player chess, free-for-all, as {me}. ")
+        format!("You are playing four-player chess, {mode_name}, as {me}. ")
     };
-    let _ = write!(out, "Acrux Chess keeps the board and passes moves and messages between the players: {}.\n\n{RULES}{TALK}\n", list.join(", "));
+    let _ = write!(out, "Acrux Chess keeps the board and passes moves and messages between the players: {}.\n\n{rules}{TALK}\n", list.join(", "));
     out += if engine {
         "How to answer:\n\
          - ALLY: <colour> makes the engine treat that player as a partner from now on: it spares that player's pieces, protects them and \
@@ -341,16 +358,31 @@ fn describe(game: &Game, me: Side) -> String {
     }
     out += "     a  b  c  d  e  f  g  h  i  j  k  l  m  n\n\n";
     for side in Side::ALL {
-        let state = match game.fall(side) {
-            Some(Fall::Mated { .. }) => ", out by checkmate",
-            Some(Fall::Taken { .. }) => ", out, its king was taken",
-            Some(Fall::Stalemated) => ", out by stalemate",
-            Some(Fall::Resigned) => ", gave up; its king is still worth 20 points",
-            None if position.in_check(side) => ", in check",
-            None => "",
-        };
         let who = if side == me { " (you)" } else { "" };
-        let _ = writeln!(out, "{}{who}: {} points{state}", side.name(), position.points(side));
+        match game.mode() {
+            Mode::Points => {
+                let state = match game.fall(side) {
+                    Some(Fall::Mated { .. }) => ", out by checkmate",
+                    Some(Fall::Taken { .. }) => ", out, its king was taken",
+                    Some(Fall::Stalemated) => ", out by stalemate",
+                    Some(Fall::Resigned) => ", gave up; its king is still worth 20 points",
+                    None if position.in_check(side) => ", in check",
+                    None => "",
+                };
+                let _ = writeln!(out, "{}{who}: {} points{state}", side.name(), position.points(side));
+            }
+            Mode::LastManStanding => {
+                let state = match game.fall(side) {
+                    Some(Fall::Mated { .. }) => "out by checkmate",
+                    Some(Fall::Taken { .. }) => "out, its king was taken",
+                    Some(Fall::Stalemated) => "out by stalemate",
+                    Some(Fall::Resigned) => "resigned",
+                    None if position.in_check(side) => "in check",
+                    None => "in the game",
+                };
+                let _ = writeln!(out, "{}{who}: {state}", side.name());
+            }
+        }
     }
     out.push('\n');
     out
@@ -402,6 +434,12 @@ mod tests {
         assert!(!reply.contains("ALLY") && reply.contains("PASS") && reply.contains("contact any other player") && !reply.contains("ARROWS"));
         assert!(reply_request(&Scene { person: false, ..self::scene(&game) }, None, false).contains("ARROWS"));
         assert!(reply_request(&scene, None, true).contains("Answer the host briefly"));
+        let mut lms_game = game.clone();
+        lms_game.set_mode(Mode::LastManStanding);
+        let lms_scene = self::scene(&lms_game);
+        assert!(briefing(&lms_scene, false).contains("Last player standing wins"));
+        let lms_move = move_request(&lms_scene);
+        assert!(lms_move.contains("Blue (you): in the game") && lms_move.contains("Green: resigned") && !lms_move.contains("0 points"));
     }
 
     #[test]

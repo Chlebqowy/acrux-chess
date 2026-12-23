@@ -14,7 +14,7 @@ use super::{ChessApp, backdrop};
 use crate::player::agent::efforts;
 use crate::quad::review::Review;
 use crate::quad::table::{ENGINE, Seat, Table, farewell, rounds};
-use crate::quad::{Game, Position, Side};
+use crate::quad::{Game, Mode, Position, Side};
 use crate::table::Voice;
 use acrux::orbit::backend::BackendKind;
 use board::Board;
@@ -287,8 +287,10 @@ impl Quad {
             return;
         }
         let game = self.table.game();
+        let mode = game.mode();
+        let winners = game.winners();
         let mut order = Side::ALL;
-        order.sort_by_key(|s| -game.score(*s));
+        order.sort_by_key(|s| game.place(*s));
         let (mut close, mut again) = (false, false);
         let frame = look::card().stroke(Stroke::new(1.0, look::LINE)).corner_radius(14).inner_margin(Margin::same(18));
         let area = Area::new(Id::unique("quad-end")).order(Order::Middle).pivot(Align2::CENTER_CENTER).fixed_pos(ui.max_rect().center());
@@ -303,11 +305,19 @@ impl Quad {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
                             ui.label(RichText::new(format!("{} · {}", side.name(), self.table.seat(side).name())).color(color(side)));
-                            let fate = game.fall(side).map_or("Still playing at the end".into(), |why| farewell(side, why));
+                            let fate = game.fall(side).map_or("Still playing at the end".into(), |why| farewell(side, why, mode));
                             ui.label(RichText::new(fate).small().weak());
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(game.score(side).to_string()).font(look::semibold(20.0)));
+                            let badge = match mode {
+                                Mode::Points => game.score(side).to_string(),
+                                Mode::LastManStanding if winners.contains(&side) => {
+                                    if winners.len() == 1 { "Winner".into() } else { "Draw".into() }
+                                }
+                                Mode::LastManStanding => ordinal(game.place(side)).into(),
+                            };
+                            let size = if mode == Mode::Points { 20.0 } else { 14.0 };
+                            ui.label(RichText::new(badge).font(look::semibold(size)));
                         });
                     });
                 }
@@ -320,7 +330,7 @@ impl Quad {
             });
         });
         if again {
-            let start = Game::from_fen4(&game.positions()[0].fen4()).unwrap_or_default();
+            let start = Game::from_fen4_with_mode(&game.positions()[0].fen4(), mode).unwrap_or_else(|_| Game::with_mode(mode));
             self.restart(start);
         } else if close {
             self.ended = Some((since, true));
@@ -366,8 +376,11 @@ impl Quad {
 
     fn card(&mut self, ui: &mut Ui, side: Side, agents: &[(BackendKind, bool)]) {
         let game = self.table.game();
+        let mode = game.mode();
         let (alive, turn) = (game.position().alive(side), game.turn() == side && game.end().is_none());
-        let (points, first, fate) = (game.score(side), game.winners().contains(&side), game.fall(side));
+        let checked = game.position().in_check(side) && game.end().is_none();
+        let winners = game.winners();
+        let (points, first, fate) = (game.score(side), winners.contains(&side), game.fall(side));
         let old = self.table.seat(side).clone();
         let mut seat = old.clone();
         let busy = self
@@ -385,10 +398,24 @@ impl Quad {
                     ui.horizontal(|ui| {
                         let name = RichText::new(side.name()).color(if alive { color(side) } else { OUT });
                         ui.label(name.font(look::semibold(12.5)));
-                        let unit = if points == 1 { "point" } else { "points" };
-                        ui.label(RichText::new(format!("{points} {unit}")).font(look::semibold(12.5)));
-                        if let Some(why) = fate {
-                            ui.label(RichText::new("out").small().weak()).on_hover_text(farewell(side, why));
+                        match mode {
+                            Mode::Points => {
+                                let unit = if points == 1 { "point" } else { "points" };
+                                ui.label(RichText::new(format!("{points} {unit}")).font(look::semibold(12.5)));
+                                if let Some(why) = fate {
+                                    ui.label(RichText::new("out").small().weak()).on_hover_text(farewell(side, why, mode));
+                                }
+                            }
+                            Mode::LastManStanding => {
+                                if first {
+                                    let label = if winners.len() == 1 { "winner" } else { "draw" };
+                                    ui.label(RichText::new(label).small().color(color(side)));
+                                } else if let Some(why) = fate {
+                                    ui.label(RichText::new("out").small().weak()).on_hover_text(farewell(side, why, mode));
+                                } else if checked {
+                                    ui.label(RichText::new("in check").small().color(ui.visuals().warn_fg_color));
+                                }
+                            }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let Some(live) = &busy else { return };
@@ -534,7 +561,7 @@ impl Quad {
         ui.horizontal(|ui| {
             let size = size(4.0);
             if ui.add_sized(size, Button::new("New game")).clicked() {
-                self.restart(Game::default());
+                self.restart(Game::with_mode(self.table.mode()));
             }
             if ui.add_enabled(moved, Button::new("Take back").min_size(size)).clicked() {
                 self.table.undo();
@@ -542,9 +569,13 @@ impl Quad {
             }
             if self.table.has_human() {
                 let mine = self.table.human_to_move();
-                let label = if mine && self.table.game().position().can_claim() { "Claim win" } else { "Resign" };
+                let label = if mine && self.table.game().can_claim() { "Claim win" } else { "Resign" };
+                let tip = match self.table.mode() {
+                    Mode::Points => "The others play on. Your king stays worth 20 points",
+                    Mode::LastManStanding => "Give up and leave the game. The others play on",
+                };
                 let button = ui.add_enabled(mine && moved, Button::new(label).min_size(size)).on_disabled_hover_text("On your turn");
-                if button.on_hover_text("The others play on. Your king stays worth 20 points").clicked() {
+                if button.on_hover_text(tip).clicked() {
                     self.message = self.table.play_human("resign").err();
                     self.board.clear();
                 }
@@ -599,7 +630,8 @@ impl Quad {
         ui.label("Start from a FEN4");
         ui.add(TextEdit::singleline(&mut self.fen).desired_width(320.0));
         if ui.button("Start").clicked() {
-            match Position::from_fen4(&self.fen).and_then(|p| Game::from_fen4(&p.fen4())) {
+            let mode = self.table.mode();
+            match Position::from_fen4(&self.fen).and_then(|p| Game::from_fen4_with_mode(&p.fen4(), mode)) {
                 Ok(game) => {
                     self.restart(game);
                     self.fen.clear();
@@ -615,6 +647,12 @@ impl Quad {
         ui.horizontal_wrapped(|ui| {
             look::chip(ui, &mut self.view.chat, "Chat").on_hover_text("The sidebar with what the players say");
             look::chip(ui, &mut self.view.live, "Live review").on_hover_text("The engine judges each move as it is played. It knows of no deals");
+            let mut lms = self.table.mode() == Mode::LastManStanding;
+            let mode_chip = look::chip(ui, &mut lms, "Last man standing")
+                .on_hover_text("Last king standing wins, instead of the most points");
+            if mode_chip.changed() {
+                self.table.set_mode(if lms { Mode::LastManStanding } else { Mode::Points });
+            }
             if !alone {
                 return;
             }
@@ -769,7 +807,7 @@ impl Quad {
                 }
             });
             for (side, why) in round.iter().flat_map(|p| &p.effects.fell) {
-                ui.label(RichText::new(farewell(*side, *why)).small().weak());
+                ui.label(RichText::new(farewell(*side, *why, self.table.mode())).small().weak());
             }
         }
         if let Some(ply) = clicked {
@@ -778,6 +816,15 @@ impl Quad {
             }
             self.go_to(ply, true);
         }
+    }
+}
+
+fn ordinal(place: usize) -> &'static str {
+    match place {
+        1 => "1st",
+        2 => "2nd",
+        3 => "3rd",
+        _ => "4th",
     }
 }
 
