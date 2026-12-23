@@ -63,6 +63,8 @@ pub(super) struct Table {
     phase: Phase,
     round: usize,
     messages: Vec<(Option<Role>, String)>,
+    #[serde(default)]
+    last_vote: Option<usize>,
     // Voice zero narrates announcements. Player i uses voice i + 1.
     voices: Vec<Blend>,
     #[serde(skip)]
@@ -96,6 +98,7 @@ impl Default for Table {
             phase: Phase::Lobby,
             round: 0,
             messages: vec![],
+            last_vote: None,
             voices: vec![Blend::of("af_bella")],
             pending_speech: vec![],
             seat: None,
@@ -486,7 +489,7 @@ impl Table {
             self.resolve()
         }
     }
-    fn publish_votes(&mut self, votes: &[usize]) {
+    fn ranked_votes(votes: &[usize]) -> Vec<(usize, usize)> {
         let mut totals: Vec<_> = votes
             .iter()
             .copied()
@@ -494,6 +497,10 @@ impl Table {
             .filter(|&(_, count)| count > 0)
             .collect();
         totals.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+        totals
+    }
+
+    fn publish_votes(&mut self, votes: &[usize]) {
         let voters = |target| {
             self.players
                 .iter()
@@ -503,7 +510,7 @@ impl Table {
                 .join(", ")
         };
         let mut lines = vec![format!("Day {} · Votes", self.round)];
-        for (i, count) in totals {
+        for (i, count) in Self::ranked_votes(votes) {
             lines.push(format!(
                 "{} ({count}) ← {}",
                 self.players[i].name,
@@ -515,6 +522,7 @@ impl Table {
             lines.push(format!("Skipped · {skipped}"));
         }
         // Keep the full tally in town history without reading every name aloud.
+        self.last_vote = Some(self.messages.len());
         self.messages.push((None, lines.join("\n")));
     }
 
@@ -558,7 +566,9 @@ impl Table {
         });
         let result = if let Some(j) = victim {
             self.players[j].dead = true;
-            format!("{} was eliminated.", self.players[j].name)
+            let victim = &self.players[j];
+            let cause = if night { "killed" } else { "voted out" };
+            format!("{} was {cause}. Role · {:?}.", victim.name, victim.role)
         } else {
             "No elimination.".into()
         };
@@ -591,6 +601,60 @@ impl Table {
             self.request_agents(true);
         }
     }
+    fn public_results(&self, ui: &mut Ui) {
+        if self.phase == Phase::Lobby {
+            return;
+        }
+        let last = self.last_vote.and_then(|i| self.messages.get(i));
+        if self.phase != Phase::Day && last.is_none() && !self.players.iter().any(|p| p.dead) {
+            return;
+        }
+        // Keep controls stationary while new targets receive votes.
+        let height = (ui.available_height() * 0.26).min(180.);
+        look::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ScrollArea::vertical()
+                .id_salt("public-results")
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if self.phase == Phase::Day {
+                        ui.strong("Live votes");
+                        let mut counts = vec![0; self.players.len()];
+                        let mut skips = 0;
+                        for p in self.players.iter().filter(|p| !p.dead && p.ready) {
+                            if let Some(target) = p.target {
+                                counts[target] += 1;
+                            } else {
+                                skips += 1;
+                            }
+                        }
+                        let ranked = Self::ranked_votes(&counts);
+                        if ranked.is_empty() && skips == 0 {
+                            ui.weak("No votes yet");
+                        }
+                        for (i, count) in ranked {
+                            ui.label(format!("{} · {count}", self.players[i].name));
+                        }
+                        if skips > 0 {
+                            ui.weak(format!("Skipped · {skips}"));
+                        }
+                    }
+                    if self.players.iter().any(|p| p.dead) {
+                        ui.strong("Eliminated");
+                        for p in self.players.iter().filter(|p| p.dead) {
+                            ui.label(format!("{} · {:?}", p.name, p.role));
+                        }
+                    }
+                    if self.phase != Phase::Day
+                        && let Some((None, summary)) = last
+                    {
+                        ui.label(summary);
+                    }
+                });
+        });
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -628,6 +692,7 @@ impl Table {
             if let Some(error) = speech.trouble() {
                 ui.colored_label(ui.visuals().warn_fg_color, error);
             }
+            self.public_results(ui);
             ScrollArea::vertical()
                 .id_salt(("controls", self.session))
                 .auto_shrink([false, false])
@@ -709,7 +774,7 @@ impl Table {
                             let status = if self.phase == Phase::Over {
                                 format!("{:?}", p.role)
                             } else if p.dead {
-                                "Out".into()
+                                format!("Out · {:?}", p.role)
                             } else if self.seat == Some(i) {
                                 format!("{:?}", p.role)
                             } else {
@@ -769,6 +834,7 @@ impl Table {
                 self.phase = Phase::Lobby;
                 self.round = 0;
                 self.messages.clear();
+                self.last_vote = None;
                 self.pending_speech.clear();
                 self.lock();
                 return;
@@ -1389,6 +1455,64 @@ mod tests {
         t.unlock();
         assert_eq!(t.seat, None);
     }
+    #[test]
+    fn sidebar_shows_live_counts_and_reveals_only_eliminated_roles() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut t = Table::default();
+        t.phase = Phase::Night;
+        t.round = 1;
+        t.players[0].role = Mafia;
+        t.players[1].role = Doctor;
+        t.players[2].role = Detective;
+        t.commit_action(0, Some(1));
+        {
+            let h = Harness::builder()
+                .with_context_setup(look::install)
+                .build_ui(|ui| t.public_results(ui));
+            assert!(h.query_by_label("Live votes").is_none());
+            assert!(h.query_by_label_contains("Player 2").is_none());
+        }
+        for i in 1..7 {
+            t.commit_action(i, None);
+        }
+        assert!(
+            t.messages[0]
+                .1
+                .contains("Player 2 was killed. Role · Doctor")
+        );
+        t.commit_action(0, Some(2));
+        t.commit_action(3, Some(2));
+        {
+            let mut h = Harness::builder()
+                .with_context_setup(look::install)
+                .build_ui(|ui| t.public_results(ui));
+            h.run_steps(2);
+            h.get_by_label("Live votes");
+            h.get_by_label("Player 3 · 2");
+            h.get_by_label("Player 2 · Doctor");
+            for hidden in ["Player 1", "Player 4", "Detective", "Mafia"] {
+                assert!(h.query_by_label_contains(hidden).is_none());
+            }
+        }
+        for i in [2, 4, 5, 6] {
+            t.commit_action(i, None);
+        }
+        assert!(
+            t.messages
+                .last()
+                .unwrap()
+                .1
+                .contains("Player 3 was voted out. Role · Detective")
+        );
+        assert_eq!(t.phase, Phase::Night);
+        let mut h = Harness::builder()
+            .with_context_setup(look::install)
+            .build_ui(|ui| t.public_results(ui));
+        h.run_steps(2);
+        h.get_by_label("Player 3 · Detective");
+        h.get_by_label_contains("Player 3 (2) ← Player 1, Player 4");
+    }
+
     #[test]
     fn town_sees_only_complete_daytime_ballots() {
         let mut t = Table::default();
