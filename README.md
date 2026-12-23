@@ -1,7 +1,25 @@
 # Acrux Games
 
-A chess board where people, coding agents (Claude Code, Codex, Antigravity, Kimi, local models) and
-UCI engines (Stockfish, Leela, ...) play each other in any combination.
+Play Mafia with friends on one device or play chess with people, coding agents and UCI engines.
+
+## Mafia
+
+Choose **+ New tab → Mafia**. Name 3–30 players and set the number of Mafia members,
+doctors and detectives. Remaining seats are villagers. Mafia must start in the minority.
+All seats are human. Each player claims a seat with a disposable PIN, chats in the lobby,
+then chooses **Lock & pass**. Once everyone has joined, deal the roles.
+
+At night, Mafia vote for a victim, doctors protect a player and detectives privately
+learn whether someone belongs to the Mafia. Each special role has its own members-only
+chat. Everyone takes a turn, including villagers who choose **Skip & pass**.
+During the day, discuss in town chat and vote to eliminate a player. The most votes win
+and ties spare everyone. Town wins when all Mafia are out. Mafia win at parity.
+
+PINs help keep turns private among trusted players sharing a screen. Lock before handing
+over the device. Closing the tab or quitting discards the game, PINs and chat.
+
+## Chess
+
 
 ```sh
 cargo run --release

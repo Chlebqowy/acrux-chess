@@ -23,6 +23,7 @@ pub mod look;
 mod motion;
 mod note;
 mod quad;
+mod mafia;
 mod replay;
 mod review;
 mod seats;
@@ -58,6 +59,7 @@ pub struct ChessApp {
     /// Chosen in the "File" menu to start from; [`Games`] finds the tab for it.
     start: Option<Game>,
     /// The game for four, if this tab has one instead.
+    mafia: Option<mafia::Table>,
     quad: Option<quad::Quad>,
     /// Asked for in the "File" menu; [`Games`] finds the tab for it too.
     start_quad: Option<quad::Start>,
@@ -146,6 +148,7 @@ impl ChessApp {
             review: None,
             files: files::Files::default(),
             start: None,
+            mafia: None,
             quad: None,
             start_quad: None,
             replayed: None,

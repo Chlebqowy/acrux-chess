@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Index {
+    #[serde(default)]
+    mafia: Vec<u64>,
     ids: Vec<u64>,
     active: usize,
     next: u64,
@@ -18,12 +20,13 @@ struct Index {
 
 impl Default for Index {
     fn default() -> Self {
-        Self { ids: vec![0], active: 0, next: 1 }
+        Self { mafia: vec![], ids: vec![0], active: 0, next: 1 }
     }
 }
 
 enum Command {
     New,
+    Mafia,
     /// In this tab if nothing was played there, else in a new one.
     Start(Box<Game>),
     /// A game for four, always in a tab of its own.
@@ -124,6 +127,10 @@ impl Games {
         let Some(dir) = &self.folder else { return };
         let id = self.index.ids[i];
         let tab = &mut self.tabs[i];
+        if self.index.mafia.contains(&id) {
+            tab.mafia = Some(Default::default());
+            return;
+        }
         tab.keep_game(path(dir, "game", id));
         if let Some(keeper) = &mut tab.keeper {
             keeper.open_tab = true;
@@ -168,9 +175,18 @@ impl Games {
 
     fn run(&mut self, ctx: &Context, command: Command) -> io::Result<()> {
         let current = self.index.active;
+        if let Some(table) = &mut self.tabs[current].mafia {
+            table.lock();
+        }
         self.tabs[current].speech.stop();
         let own = self.tabs[current].speech.own.clone();
         let next = match command {
+            Command::Mafia => {
+                let at = self.insert(ctx)?;
+                self.index.mafia.push(self.index.ids[at]);
+                self.tabs[at].mafia = Some(Default::default());
+                at
+            }
             Command::New => self.insert(ctx)?,
             Command::Start(game) => {
                 let at = if self.tabs[current].is_fresh() { current } else { self.insert(ctx)? };
@@ -186,7 +202,8 @@ impl Games {
             Command::Select(i) => i,
             Command::Close if self.tabs.len() > 1 => {
                 self.tabs.remove(current);
-                self.index.ids.remove(current);
+                let id = self.index.ids.remove(current);
+                self.index.mafia.retain(|other| *other != id);
                 current.min(self.tabs.len() - 1)
             }
             Command::Close => return Ok(()),
@@ -228,7 +245,7 @@ impl Games {
         if open || !was_open {
             self.lit = 0;
         }
-        let modes = [("Two players", "1", Key::Num1), ("Four players", "2", Key::Num2)];
+        let modes = [("Two players", "1", Key::Num1), ("Four players", "2", Key::Num2), ("Mafia", "3", Key::Num3)];
         let mut chosen = None;
         if was_open {
             let take = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
@@ -258,7 +275,7 @@ impl Games {
                 }
             }
         });
-        let command = if chosen? == 0 { Command::New } else { Command::StartQuad(Start::New) };
+        let command = match chosen? { 0 => Command::New, 1 => Command::StartQuad(Start::New), _ => Command::Mafia };
         Popup::close_id(ui.ctx(), id);
         Some(command)
     }
@@ -288,7 +305,9 @@ impl Games {
         if !self.tabs[active].chat_fullscreen && !self.tabs[active].quad.as_ref().is_some_and(Quad::is_fullscreen) {
             Panel::top("game-tabs").resizable(false).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.menu_button("File", |ui| self.tabs[active].file_items(ui));
+                    if self.tabs[active].mafia.is_none() {
+                        ui.menu_button("File", |ui| self.tabs[active].file_items(ui));
+                    }
                     if let Some(new) = self.picker(ui, pick) {
                         command = Some(new);
                     }
@@ -311,6 +330,7 @@ impl Games {
                                 let [white, black] = Color::ALL.map(|side| tab.table.seat(side).name());
                                 let title = match tab.quad {
                                     Some(_) => format!("{} · Four players", i + 1),
+                                    None if tab.mafia.is_some() => format!("{} · Mafia", i + 1),
                                     None => format!("{} · {white} vs {black}", i + 1),
                                 };
                                 let response = ui.selectable_label(active == i, title);
@@ -341,7 +361,13 @@ impl Games {
             self.tabs[active].message = Some(e.to_string());
         }
         let i = self.index.active;
-        ui.push_id(("game", self.index.ids[i]), |ui| self.tabs[i].show(ui));
+        ui.push_id(("game", self.index.ids[i]), |ui| {
+            if let Some(table) = &mut self.tabs[i].mafia {
+                table.show(ui);
+            } else {
+                self.tabs[i].show(ui);
+            }
+        });
         if let Some(game) = self.tabs[i].start.take() && let Err(e) = self.run(ui.ctx(), Command::Start(Box::new(game))) {
             self.tabs[i].message = Some(e.to_string());
         }
@@ -381,6 +407,21 @@ mod tests {
         );
         h.run_steps(3);
         h
+    }
+
+    #[test]
+    fn mafia_opens_without_chess_controls_and_reopens_at_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = window(dir.path().into());
+        for label in ["+ New tab", "Mafia", "Open lobby"] {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+        }
+        h.get_by_label("Set PIN & join");
+        assert!(h.query_by_label("File").is_none());
+        drop(h);
+        let h = window(dir.path().into());
+        h.get_by_label("Open lobby");
     }
 
     #[test]
