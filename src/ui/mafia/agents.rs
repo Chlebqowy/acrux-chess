@@ -206,10 +206,12 @@ impl Table {
             }
         }
     }
+    fn eligible_agent(&self, p: &Player) -> bool {
+        matches!(p.seat, Seat::Agent { .. }) && (self.phase == Phase::Over || !p.dead && !p.ready)
+    }
+
     pub(super) fn agents_waiting(&self) -> bool {
-        self.players
-            .iter()
-            .any(|p| matches!(p.seat, Seat::Agent { .. }) && !p.dead && !p.ready)
+        self.players.iter().any(|p| self.eligible_agent(p))
     }
 
     pub(super) fn request_agents(&mut self, act: bool) {
@@ -249,7 +251,8 @@ impl Table {
         ui.weak("Each request uses the selected agents’ accounts and shares their visible game and chat.");
         ui.horizontal(|ui| {
             let talk = ui.button("Ask agents to chat").clicked();
-            let act = self.phase != Phase::Lobby && ui.button("Run agent turns").clicked();
+            let act = matches!(self.phase, Phase::Day | Phase::Night)
+                && ui.button("Run agent turns").clicked();
             if talk || act {
                 self.request_agents(act);
                 ui.ctx().request_repaint();
@@ -267,7 +270,8 @@ impl Table {
             .enumerate()
             .map(|(j, q)| {
                 serde_json::json!({
-                "id":j+1,"name":q.name,"out":q.dead,"teammate":team==Some(q.role)
+                "id":j+1,"name":q.name,"out":q.dead,"teammate":team==Some(q.role),
+                "revealed_role":(self.phase == Phase::Over).then_some(q.role)
                 })
             })
             .collect();
@@ -287,6 +291,9 @@ impl Table {
             Phase::Lobby => {
                 "Introduce yourself by your_name in your first lobby message. Discuss the proposed player and role counts with everyone. Suggest changes or respond to the group. No roles have been assigned."
             }
+            Phase::Over => {
+                "Discuss the finished game publicly. Reflect on the votes and answer other players. No more actions."
+            }
             Phase::Day => "Speak publicly to town. Vote to eliminate suspected Mafia when acting.",
             _ => {
                 "Night. Messages go only to teammates. Mafia choose a victim, doctors protect, detectives investigate. Villagers wait silently."
@@ -294,7 +301,9 @@ impl Table {
         };
         format!(
             "{task} {}\n{}",
-            if act {
+            if self.phase == Phase::Over {
+                self.winner()
+            } else if act {
                 "Vote now using a legal target ID. Do not pass when targets are available."
             } else {
                 "Start the discussion even if nobody has spoken. Propose a plan. Chat only. No target."
@@ -405,13 +414,13 @@ impl Table {
                     }
                 };
                 self.players[i].worker = None;
-                let night = self.phase == Phase::Night;
+                let phase = self.phase;
                 let before = self.pending_speech.len();
                 if !reply.is_some_and(|s| self.accept(i, acting, &s)) {
                     batch.failed = true;
                 }
                 posted = self.pending_speech.len() > before;
-                if night != (self.phase == Phase::Night) || self.phase == Phase::Over {
+                if self.phase != phase {
                     ctx.request_repaint();
                     return;
                 }
@@ -447,7 +456,7 @@ impl Table {
         // Dispatch the whole wave before polling so every participant sees the same chat.
         for i in 0..self.players.len() {
             let p = &self.players[i];
-            if matches!(p.seat, Seat::Agent { .. }) && !p.dead && !p.ready {
+            if self.eligible_agent(p) {
                 if self.phase == Phase::Night {
                     if p.role == Villager {
                         if batch.act {
@@ -543,6 +552,42 @@ mod tests {
         t.advance(&ctx, rt.handle());
         assert_eq!(t.messages.len(), 3);
         assert!(t.messages[2].1.contains("Player 3"));
+    }
+
+    #[test]
+    fn all_agents_can_discuss_the_result_without_new_votes() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut t = Table::default();
+        t.phase = Phase::Over;
+        t.players[0].role = Mafia;
+        t.players[0].dead = true;
+        for p in &mut t.players[..2] {
+            p.seat = Seat::agent(BackendKind::Claude);
+        }
+        assert!(t.prompt(1, false).contains("Town wins!"));
+        assert!(t.prompt(1, false).contains(r#""revealed_role":"Mafia""#));
+        t.request_agents(false);
+        t.advance(&ctx, rt.handle());
+        let batch = t.batch.as_mut().unwrap();
+        assert_eq!(batch.pending.len(), 2);
+        for (_, rx) in &mut batch.pending {
+            let (tx, scripted) = mpsc::channel();
+            *rx = scripted;
+            tx.send(Report::Say {
+                id: 0,
+                say: Say::Done(r#"{"message":"Good game!"}"#.into()),
+            })
+            .unwrap();
+        }
+        for _ in 0..3 {
+            t.advance(&ctx, rt.handle());
+        }
+        assert_eq!(t.messages.len(), 2);
+        assert!(t.batch.is_none());
+        assert_eq!(t.phase, Phase::Over);
     }
 
     #[test]

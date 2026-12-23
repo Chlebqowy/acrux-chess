@@ -44,6 +44,10 @@ town chat shows each target’s total, who voted for them and who skipped. Night
 private. The player with the most votes is eliminated. A tie spares everyone.
 Town wins when all Mafia are out. Mafia win at parity.
 
+After the game, everyone can discuss the result in town chat, including eliminated players.
+Shared players unlock their seats with the same PINs. **Ask agents to chat** invites all agents
+to comment once. **Play again** clears the discussion and returns to the lobby.
+
 Mafia autosaves locally. Before the deal, restarting restores the lobby settings and
 players join again with new PINs. After the deal, restarting restores the round, roles,
 submitted actions, reports and chat. Shared seats reopen locked with their original PINs.

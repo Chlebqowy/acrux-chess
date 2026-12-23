@@ -37,7 +37,7 @@ struct Player {
     reports: Vec<String>,
 }
 
-#[derive(Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 enum Phase {
     #[default]
     Lobby,
@@ -274,6 +274,10 @@ impl Table {
             Self::role_count(villagers, "villager")
         )
     }
+    fn can_join(&self, p: &Player) -> bool {
+        p.seat == Seat::Human && (!p.dead || self.phase == Phase::Over)
+    }
+
     // Count the original human seats, including anyone eliminated. A shared
     // device must never unlock automatically when only one human survives.
     fn sole_human(&self) -> Option<usize> {
@@ -283,19 +287,18 @@ impl Table {
             .enumerate()
             .filter(|(_, p)| p.seat == Seat::Human);
         let (i, p) = humans.next()?;
-        (humans.next().is_none() && !p.dead).then_some(i)
+        (humans.next().is_none() && self.can_join(p)).then_some(i)
     }
 
     fn sync_human(&mut self) {
-        if let Some(i) = self.sole_human().filter(|_| self.phase != Phase::Over) {
+        if let Some(i) = self.sole_human() {
             if self.seat != Some(i) {
                 self.lock();
                 self.selected = i;
                 self.seat = Some(i);
             }
         } else if let Some(i) = self.seat
-            && (self.phase == Phase::Over
-                || self.players[i].dead
+            && (!self.can_join(&self.players[i])
                 || self.phase == Phase::Lobby && self.players[i].pin.is_empty())
         {
             self.lock();
@@ -322,10 +325,10 @@ impl Table {
         self.error.clear();
     }
     fn unlock(&mut self) {
-        let p = &mut self.players[self.selected];
-        if p.seat != Seat::Human || p.dead {
+        if !self.can_join(&self.players[self.selected]) {
             return;
         }
+        let p = &mut self.players[self.selected];
         if self.phase == Phase::Lobby
             && p.pin.is_empty()
             && self.pin.len() >= 4
@@ -373,13 +376,16 @@ impl Table {
         self.request_agents(true);
     }
     fn channel(&self) -> Option<Role> {
+        if self.phase == Phase::Over {
+            return None;
+        }
         let role = self.players[self.seat?].role;
         (role != Villager).then_some(role)
     }
     fn send(&mut self) {
         let Some(i) = self.seat else { return };
         let p = &self.players[i];
-        if p.dead || self.draft.trim().is_empty() {
+        if !self.can_join(p) || self.draft.trim().is_empty() {
             return;
         }
         let room = if self.private {
@@ -533,6 +539,14 @@ impl Table {
         self.messages.push((None, lines.join("\n")));
     }
 
+    fn winner(&self) -> &'static str {
+        if self.players.iter().any(|p| !p.dead && p.role == Mafia) {
+            "Mafia wins!"
+        } else {
+            "Town wins!"
+        }
+    }
+
     fn resolve(&mut self) {
         let night = self.phase == Phase::Night;
         let mut votes = vec![0; self.players.len()];
@@ -596,11 +610,8 @@ impl Table {
         let m = living.clone().filter(|p| p.role == Mafia).count();
         if m == 0 || m * 2 >= living.count() {
             self.phase = Phase::Over;
-            self.post(
-                None,
-                None,
-                if m == 0 { "Town wins!" } else { "Mafia wins!" }.into(),
-            );
+            self.lock();
+            self.post(None, None, self.winner().into());
         } else if night {
             self.phase = Phase::Day
         } else {
@@ -724,10 +735,10 @@ impl Table {
             .show(ui, |ui| {
                 look::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.heading(if self.phase == Phase::Lobby {
-                        "Pre-game discussion"
-                    } else {
-                        "Table talk"
+                    ui.heading(match self.phase {
+                        Phase::Lobby => "Pre-game discussion",
+                        Phase::Over => "Post-game discussion",
+                        _ => "Table talk",
                     });
                     ui.weak(self.summary());
                     ui.separator();
@@ -764,19 +775,15 @@ impl Table {
     fn player_cards(&mut self, ui: &mut Ui) {
         for i in 0..self.players.len() {
             let p = &self.players[i];
-            let selected = self.seat.map_or(
-                self.selected == i && p.seat == Seat::Human && !p.dead,
-                |seat| seat == i,
-            );
+            let selected = self
+                .seat
+                .map_or(self.selected == i && self.can_join(p), |seat| seat == i);
             let edge = if selected {
                 look::WHITE
             } else {
                 egui::Color32::TRANSPARENT
             };
-            let selectable = self.seat.is_none()
-                && !p.dead
-                && p.seat == Seat::Human
-                && self.phase != Phase::Over;
+            let selectable = self.seat.is_none() && self.can_join(p);
             let response = look::card()
                 .inner_margin(egui::Margin::symmetric(9, 7))
                 .stroke(Stroke::new(1.5, edge))
@@ -841,7 +848,7 @@ impl Table {
             return;
         }
         if self.phase == Phase::Over {
-            ui.heading(&self.messages.last().unwrap().1);
+            ui.heading(self.winner());
             if Self::primary(ui, "Play again", true) {
                 for p in &mut self.players {
                     *p = Player {
@@ -852,6 +859,7 @@ impl Table {
                         ..Default::default()
                     }
                 }
+                self.batch = None;
                 self.phase = Phase::Lobby;
                 self.round = 0;
                 self.messages.clear();
@@ -859,6 +867,14 @@ impl Table {
                 self.pending_speech.clear();
                 self.lock();
                 return;
+            }
+            self.writing_as(ui);
+            if self.seat.is_none() {
+                self.pin_entry(ui);
+            }
+            self.agent_controls(ui);
+            if !self.error.is_empty() {
+                ui.colored_label(ui.visuals().warn_fg_color, &self.error);
             }
             self.player_cards(ui);
             return;
@@ -949,7 +965,7 @@ impl Table {
     }
     fn pin_entry(&mut self, ui: &mut Ui) {
         let p = &self.players[self.selected];
-        if !p.dead && p.seat == Seat::Human {
+        if self.can_join(p) {
             let unlock = look::card()
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -982,12 +998,7 @@ impl Table {
             }
         }
     }
-    fn lobby(
-        &mut self,
-        ui: &mut Ui,
-        available: &[(BackendKind, bool)],
-        models: &crate::table::Table,
-    ) {
+    fn writing_as(&mut self, ui: &mut Ui) {
         if let Some(i) = self.seat {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(format!("Writing as {}", self.players[i].name));
@@ -996,6 +1007,14 @@ impl Table {
                 }
             });
         }
+    }
+    fn lobby(
+        &mut self,
+        ui: &mut Ui,
+        available: &[(BackendKind, bool)],
+        models: &crate::table::Table,
+    ) {
+        self.writing_as(ui);
         if self.batch.is_some() {
             self.agent_controls(ui);
             return;
@@ -1127,7 +1146,7 @@ impl Table {
             ui.weak(if self.phase == Phase::Night {
                 "Town chat opens at dawn."
             } else if self.phase == Phase::Over {
-                "Game over"
+                "Select a human seat and unlock it to join the discussion."
             } else if self.players[self.selected].seat != Seat::Human
                 || self.players[self.selected].dead
             {
@@ -1296,7 +1315,7 @@ mod tests {
             t.commit_action(i, Some(3));
         }
         assert!(t.players[3].dead);
-        assert_eq!(t.seat, None);
+        assert_eq!(t.seat, (t.phase == Phase::Over).then_some(3));
     }
 
     #[test]
@@ -1481,6 +1500,68 @@ mod tests {
         t.unlock();
         assert_eq!(t.seat, None);
     }
+    #[test]
+    fn eliminated_humans_can_rejoin_the_post_game_chat() {
+        let mut t = Table::default();
+        t.phase = Phase::Day;
+        t.players[0].role = Mafia;
+        t.players[0].dead = true;
+        t.players[0].pin = "1234".into();
+        t.pin = "1234".into();
+        t.unlock();
+        assert!(t.seat.is_none());
+        t.phase = Phase::Over;
+        t.pin = "0000".into();
+        t.unlock();
+        assert!(t.seat.is_none());
+        t.pin = "1234".into();
+        t.unlock();
+        t.sync_human();
+        assert_eq!(t.seat, Some(0));
+        assert_eq!(t.channel(), None);
+        t.draft = "Well played!".into();
+        t.send();
+        assert_eq!(t.messages[0], (None, "Player 1 · Well played!".into()));
+        assert_eq!(t.winner(), "Town wins!");
+        t.lock();
+        for p in &mut t.players[1..] {
+            p.seat = Seat::agent(BackendKind::Claude);
+        }
+        t.sync_human();
+        assert_eq!(t.seat, Some(0));
+    }
+
+    #[test]
+    fn post_game_controls_keep_result_visible_and_reset_for_rematch() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut t = Table::default();
+        for p in &mut t.players[1..] {
+            p.seat = Seat::agent(BackendKind::Claude);
+        }
+        t.phase = Phase::Over;
+        t.players[0].dead = true;
+        t.players[0].role = Mafia;
+        t.post(None, Some(0), "Good game".into());
+        let models = models();
+        let mut speech = Speech::default();
+        let mut h = Harness::builder()
+            .with_context_setup(look::install)
+            .with_size([1100., 820.])
+            .build_ui(|ui| t.show(ui, &[], &models, &mut speech));
+        h.run_steps(3);
+        h.get_by_label("Post-game discussion");
+        h.get_by_label("Town wins!");
+        h.get_by_label("Send");
+        assert!(h.query_by_label("Run agent turns").is_none());
+        h.get_by_label("Ask agents to chat").click();
+        h.run_steps(2);
+        h.get_by_label("Play again").click();
+        h.run_steps(3);
+        h.get_by_label("Pre-game discussion");
+        drop(h);
+        assert!(t.messages.is_empty() && t.batch.is_none());
+    }
+
     #[test]
     fn blind_roles_hide_both_eliminations_until_game_over() {
         use egui_kittest::{Harness, kittest::Queryable};
