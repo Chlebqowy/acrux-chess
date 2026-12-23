@@ -37,7 +37,9 @@ chat. Everyone takes a turn, including villagers who choose **Skip & pass**.
 Press **S** to skip or type the number on a target button to vote or use a night action.
 With 10 or more seats use two digits (for example **03**). Shortcuts pause while typing in chat.
 During the day, the right sidebar shows live vote totals and skips without naming voters.
-The sidebar and town chat reveal the role of anyone killed or voted out. Once everyone has acted,
+By default, the sidebar and town chat reveal the role of anyone killed or voted out.
+Enable **Blind roles** in the lobby to keep those roles hidden until the game ends.
+Role counts remain visible. At game over, the sidebar shows all roles. Once everyone has acted,
 town chat shows each target’s total, who voted for them and who skipped. Night actions stay
 private. The player with the most votes is eliminated. A tie spares everyone.
 Town wins when all Mafia are out. Mafia win at parity.

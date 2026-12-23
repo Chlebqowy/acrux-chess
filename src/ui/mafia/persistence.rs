@@ -135,6 +135,7 @@ mod tests {
         }
         t.start();
         t.round = 2;
+        t.blind_roles = true;
         t.players[5].dead = true;
         t.players[0].reports.push("private report".into());
         t.post(Some(Role::Mafia), None, "secret chat".into());
@@ -152,6 +153,7 @@ mod tests {
         back.restore_saved(&saved, &mut speech, dir, 7);
         assert_eq!(back.phase, Phase::Night);
         assert_eq!(back.round, 2);
+        assert!(back.blind_roles);
         assert!(back.players[5].dead && back.players[1].ready);
         assert_eq!(back.players[1].target, Some(2));
         assert_eq!(back.players[0].reports, ["private report"]);

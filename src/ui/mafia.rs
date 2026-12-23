@@ -60,6 +60,8 @@ pub(super) struct Table {
     session: u64,
     players: Vec<Player>,
     counts: [usize; 3],
+    #[serde(default)]
+    blind_roles: bool,
     phase: Phase,
     round: usize,
     messages: Vec<(Option<Role>, String)>,
@@ -95,6 +97,7 @@ impl Default for Table {
             session: 0,
             players: vec![],
             counts: [1, 1, 1],
+            blind_roles: false,
             phase: Phase::Lobby,
             round: 0,
             messages: vec![],
@@ -118,6 +121,8 @@ impl Default for Table {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Setup {
     counts: [usize; 3],
+    #[serde(default)]
+    blind_roles: bool,
     players: Vec<SeatSetup>,
     voices: Vec<Blend>,
     pub(super) speech_on: bool,
@@ -137,6 +142,7 @@ impl Table {
     pub(super) fn setup(&self, speech: &Speech) -> Option<Setup> {
         (self.phase == Phase::Lobby).then(|| Setup {
             counts: self.counts,
+            blind_roles: self.blind_roles,
             players: self
                 .players
                 .iter()
@@ -164,6 +170,7 @@ impl Table {
             return;
         }
         self.resize(setup.players.len());
+        self.blind_roles = setup.blind_roles;
         self.counts = setup.counts.map(|count| count.min(self.players.len()));
         for (p, saved) in self.players.iter_mut().zip(&setup.players) {
             p.name = saved.name.clone();
@@ -568,7 +575,11 @@ impl Table {
             self.players[j].dead = true;
             let victim = &self.players[j];
             let cause = if night { "killed" } else { "voted out" };
-            format!("{} was {cause}. Role · {:?}.", victim.name, victim.role)
+            if self.blind_roles {
+                format!("{} was {cause}.", victim.name)
+            } else {
+                format!("{} was {cause}. Role · {:?}.", victim.name, victim.role)
+            }
         } else {
             "No elimination.".into()
         };
@@ -601,6 +612,10 @@ impl Table {
             self.request_agents(true);
         }
     }
+    fn reveal_eliminated(&self) -> bool {
+        !self.blind_roles || self.phase == Phase::Over
+    }
+
     fn public_results(&self, ui: &mut Ui) {
         if self.phase == Phase::Lobby {
             return;
@@ -643,7 +658,11 @@ impl Table {
                     if self.players.iter().any(|p| p.dead) {
                         ui.strong("Eliminated");
                         for p in self.players.iter().filter(|p| p.dead) {
-                            ui.label(format!("{} · {:?}", p.name, p.role));
+                            if self.reveal_eliminated() {
+                                ui.label(format!("{} · {:?}", p.name, p.role));
+                            } else {
+                                ui.label(&p.name);
+                            }
                         }
                     }
                     if self.phase != Phase::Day
@@ -773,6 +792,8 @@ impl Table {
                             );
                             let status = if self.phase == Phase::Over {
                                 format!("{:?}", p.role)
+                            } else if p.dead && !self.reveal_eliminated() {
+                                "Out".into()
                             } else if p.dead {
                                 format!("Out · {:?}", p.role)
                             } else if self.seat == Some(i) {
@@ -996,6 +1017,10 @@ impl Table {
                 .add(egui::Slider::new(count, 0..=n).text(label))
                 .changed();
         }
+        ui.checkbox(
+            &mut self.blind_roles,
+            "Blind roles · Reveal eliminated roles at game over",
+        );
         if !ui.input(|i| i.pointer.any_down()) {
             self.announce_setup();
         }
@@ -1215,6 +1240,7 @@ mod tests {
         let mut table = Table::default();
         table.resize(9);
         table.counts = [2, 2, 1];
+        table.blind_roles = true;
         table.players[0].name = "River".into();
         table.players[1].seat = Seat::Agent {
             kind: BackendKind::Claude,
@@ -1455,6 +1481,65 @@ mod tests {
         t.unlock();
         assert_eq!(t.seat, None);
     }
+    #[test]
+    fn blind_roles_hide_both_eliminations_until_game_over() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut t = Table::default();
+        let models = models();
+        let mut speech = Speech::default();
+        {
+            let mut h = Harness::builder()
+                .with_context_setup(look::install)
+                .with_size([1100., 820.])
+                .build_ui(|ui| t.show(ui, &[], &models, &mut speech));
+            h.run_steps(3);
+            h.get_by_label_contains("Blind roles").click();
+            h.run_steps(2);
+        }
+        assert!(t.blind_roles);
+        t.players[0].role = Mafia;
+        t.players[1].role = Doctor;
+        t.players[2].role = Detective;
+        t.phase = Phase::Night;
+        t.round = 1;
+        for i in 0..7 {
+            t.commit_action(i, (i == 0).then_some(1));
+        }
+        for i in [0, 2, 3, 4, 5, 6] {
+            t.commit_action(i, (i != 2).then_some(2));
+        }
+        assert_eq!(t.messages[0].1, "Night 1 · Player 2 was killed.");
+        assert_eq!(t.messages[2].1, "Day 1 · Player 3 was voted out.");
+        assert_eq!(t.phase, Phase::Night);
+        {
+            let mut h = Harness::builder()
+                .with_context_setup(look::install)
+                .with_size([760., 1200.])
+                .build_ui(|ui| {
+                    t.public_results(ui);
+                    t.player_cards(ui);
+                });
+            h.run_steps(2);
+            h.get_by_label("Eliminated");
+            assert!(h.query_by_label_contains("Doctor").is_none());
+            assert!(h.query_by_label_contains("Detective").is_none());
+        }
+        for i in [0, 3, 4, 5, 6] {
+            t.commit_action(i, None);
+        }
+        for i in [0, 3, 4, 5, 6] {
+            t.commit_action(i, (i != 0).then_some(0));
+        }
+        assert_eq!(t.phase, Phase::Over);
+        let mut h = Harness::builder()
+            .with_context_setup(look::install)
+            .build_ui(|ui| t.public_results(ui));
+        h.run_steps(2);
+        h.get_by_label("Player 2 · Doctor");
+        h.get_by_label("Player 3 · Detective");
+        h.get_by_label("Player 1 · Mafia");
+    }
+
     #[test]
     fn sidebar_shows_live_counts_and_reveals_only_eliminated_roles() {
         use egui_kittest::{Harness, kittest::Queryable};
