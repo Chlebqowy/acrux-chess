@@ -17,8 +17,8 @@ Choose voices for individual players and the narrator, adjust speed and volume, 
 The first seat for each agent uses its saved voice across games. Additional seats for the same
 agent use their own seat voices. Role chats and detective reports stay silent.
 
-**Ask agents to chat** requests one discussion round while you stay joined. **Run agent turns**
-requests actions for the current phase only. Both use the selected backends and model settings.
+**Ask agents to chat** requests one discussion round while you stay joined. Submitting or skipping your action automatically runs remaining agents for that phase.
+Use **Run agent turns** to let agents go first or retry failed turns. Requests use the selected backends and model settings.
 Agents receive public game information, their own role, reports and visible chat. No engine plays Mafia.
 
 At night, Mafia vote for a victim, doctors protect a player and detectives privately

@@ -346,8 +346,13 @@ impl Table {
         {
             return;
         }
+        let night = self.phase == Phase::Night;
         self.lock();
         self.commit_action(i, target);
+        // A final human vote may already have advanced the phase.
+        if self.phase != Phase::Over && night == (self.phase == Phase::Night) {
+            self.request_agents(true);
+        }
     }
     fn commit_action(&mut self, i: usize, target: Option<usize>) {
         self.players[i].target = target;
@@ -626,15 +631,20 @@ impl Table {
                 (_, Detective) => "Investigate one player tonight.",
                 _ => "You have no night action.",
             });
+            if self.agents_waiting() {
+                ui.weak("Submitting also runs the remaining agent turns this phase.");
+            }
             ui.horizontal_wrapped(|ui| {
                 for j in 0..self.players.len() {
                     if self.legal(i, j) && ui.button(&self.players[j].name).clicked() {
                         self.submit(Some(j));
+                        ui.ctx().request_repaint();
                         return;
                     }
                 }
                 if ui.button("Skip & pass").clicked() {
-                    self.submit(None)
+                    self.submit(None);
+                    ui.ctx().request_repaint();
                 }
             });
             if self.seat.is_some() {

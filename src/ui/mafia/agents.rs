@@ -131,6 +131,25 @@ impl Table {
             }
         }
     }
+    pub(super) fn agents_waiting(&self) -> bool {
+        self.players
+            .iter()
+            .any(|p| matches!(p.seat, Seat::Agent { .. }) && !p.dead && !p.ready)
+    }
+
+    pub(super) fn request_agents(&mut self, act: bool) {
+        if self.batch.is_some() || !self.agents_waiting() {
+            return;
+        }
+        self.error.clear();
+        self.batch = Some(Batch {
+            act,
+            next: 0,
+            pending: None,
+            failed: false,
+        });
+    }
+
     pub(super) fn agent_controls(&mut self, ui: &mut Ui) {
         if let Some(batch) = &self.batch {
             ui.label(format!("Waiting for {}…", self.players[batch.next].name));
@@ -140,11 +159,7 @@ impl Table {
             }
             return;
         }
-        if !self
-            .players
-            .iter()
-            .any(|p| p.seat != Seat::Human && !p.dead && !p.ready)
-        {
+        if !self.agents_waiting() {
             return;
         }
         ui.weak("Each request uses the selected agents’ accounts and shares their visible game and chat.");
@@ -152,17 +167,7 @@ impl Table {
             let talk = ui.button("Ask agents to chat").clicked();
             let act = self.phase != Phase::Lobby && ui.button("Run agent turns").clicked();
             if talk || act {
-                if self.seat.is_none() {
-                    self.lock()
-                } else {
-                    self.error.clear()
-                }
-                self.batch = Some(Batch {
-                    act,
-                    next: 0,
-                    pending: None,
-                    failed: false,
-                });
+                self.request_agents(act);
                 ui.ctx().request_repaint();
             }
         });
@@ -335,6 +340,41 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn submission_runs_only_outstanding_agents_in_this_phase() {
+        let mut t = Table::default();
+        t.resize(3);
+        t.phase = Phase::Night;
+        t.players[0].role = Mafia;
+        t.players[1].seat = Seat::agent(BackendKind::Claude);
+        t.players[2].seat = Seat::agent(BackendKind::Claude);
+        t.players[1].ready = true;
+        t.seat = Some(0);
+        t.submit(None);
+        let batch = t.batch.as_mut().unwrap();
+        assert!(batch.act);
+        // Supply the remaining agent reply without contacting a backend.
+        let (tx, rx) = mpsc::channel();
+        batch.next = 2;
+        batch.pending = Some(rx);
+        tx.send(Report::Say {
+            id: 0,
+            say: Say::Done(r#"{"target":null,"message":""}"#.into()),
+        })
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        t.tick(&egui::Context::default(), rt.handle());
+        assert_eq!(t.phase, Phase::Day);
+        assert!(t.batch.is_none());
+        t.players[1].ready = true;
+        t.players[2].ready = true;
+        t.seat = Some(0);
+        t.submit(None);
+        assert_eq!(t.phase, Phase::Night);
+        assert!(t.batch.is_none());
+    }
     #[test]
     fn revised_setup_reaches_agents_without_resetting_discussion() {
         let mut t = Table::default();
