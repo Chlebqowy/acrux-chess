@@ -11,7 +11,7 @@ fn table(white: Seat, black: Seat) -> Table {
 /// Pretends that `side` was asked, without starting a real agent.
 fn awaiting(t: &mut Table, side: Color, tries: Option<u32>) {
     let messages = t.unanswered().len();
-    t.pending = Some(Pending { id: 999, side, tries, messages, said: Words::default() });
+    t.pending = Some(Pending { review: None, id: 999, side, tries, messages, said: Words::default() });
 }
 
 #[test]
@@ -630,4 +630,40 @@ fn clarification_is_about_the_visible_move_and_cannot_play_another() {
         assert!(t.chat_for(Color::Black).is_empty());
         assert!(t.explaining().is_none());
     }
+}
+
+#[test]
+fn second_pass_keeps_proposals_private_and_can_replace_them() {
+    let mut t = table(agent(), agent());
+    assert!(!t.second_pass());
+    t.set_second_pass(true);
+    t.workers = [Some(Worker::mute(&t.rt)), Some(Worker::mute(&t.rt))];
+    t.advance();
+    t.tick();
+    t.hear(Say::Text("secret".into()));
+    assert!(t.live[0].text.is_empty());
+    say(&mut t, "MOVE: e2e5");
+    assert!(t.pending.as_ref().unwrap().review.is_some());
+    say(&mut t, "secret\nMOVE: e2e4");
+    assert!(t.pending.as_ref().unwrap().review.is_none());
+    assert!(t.game.moves().is_empty() && t.log().is_empty());
+    say(&mut t, "Final.\nMOVE: d2d4");
+    assert_eq!(t.game.movetext(), "1. d4");
+    assert_eq!(t.log()[0].text, "Final.");
+    say(&mut t, "MOVE: d7d5");
+    assert_eq!(t.game.moves().len(), 1);
+    t.set_second_pass(false);
+    assert!(t.pending.is_none() && t.ahead.is_none());
+}
+
+#[test]
+fn review_simulates_the_selected_rules_without_mutating_the_position() {
+    let t = table(agent(), agent());
+    let preview = prompt::review_proposal(&t.game, Some("e2e4"), true).unwrap();
+    assert!(preview.contains("4  . . . . P . . ."));
+    assert!(prompt::review_proposal(&t.game, Some("e2e5"), true).is_err());
+    assert!(prompt::review_proposal(&t.game, Some("e2e5"), false).is_ok());
+    assert!(prompt::review_proposal(&t.game, None, true).is_err());
+    assert!(prompt::review_proposal(&t.game, Some("resign"), true).unwrap().contains("defence"));
+    assert!(t.game.moves().is_empty() && t.game.outcome().is_none());
 }

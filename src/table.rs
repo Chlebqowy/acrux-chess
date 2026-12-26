@@ -109,6 +109,8 @@ struct Pending {
     side: Color,
     /// `None` for a chat answer, else how many tries at a move this is.
     tries: Option<u32>,
+    /// Original request held until the private proposal has been simulated.
+    review: Option<String>,
     /// How many of the person's messages the agent was shown.
     messages: usize,
     /// The first comment, kept if that try's move was illegal.
@@ -138,6 +140,7 @@ pub struct Table {
     pub paused: bool,
     /// Illegal moves are played too. See [`Table::checked`].
     unchecked: bool,
+    second_pass: bool,
     /// Without a person, every move waits for [`Table::advance`].
     pub stepping: bool,
     /// The next move was asked for.
@@ -191,6 +194,7 @@ impl Table {
             next_id: 1,
             paused: false,
             unchecked: false,
+            second_pass: false,
             stepping: true,
             step: false,
             hold: false,
@@ -458,6 +462,17 @@ impl Table {
     /// Whether moves have to be legal. A person's game is always checked.
     pub fn checked(&self) -> bool {
         !self.unchecked || self.has_human()
+    }
+
+    pub fn second_pass(&self) -> bool {
+        self.second_pass
+    }
+
+    pub fn set_second_pass(&mut self, enabled: bool) {
+        if self.second_pass != enabled {
+            self.forget_ahead();
+            self.second_pass = enabled;
+        }
     }
 
     pub fn set_unchecked(&mut self, unchecked: bool) {
@@ -851,7 +866,12 @@ impl Table {
                 prompt += &prompt::conversation(self.commentary, self.talks_to_opponent(side));
             }
             prompt += &prompt::move_request(&self.game, side, self.checked(), !self.has_human() && self.commentary == Commentary::All, self.style(side), &messages);
-            self.ask(side, Some(1), messages.len(), Words::default(), prompt);
+            if agent && self.second_pass {
+                let draft = format!("{prompt}\nFor this private proposal only, omit all commentary, messages and arrows. Return only MOVE: <move>.");
+                self.propose(side, 1, messages.len(), draft, prompt);
+            } else {
+                self.ask(side, Some(1), messages.len(), Words::default(), prompt);
+            }
         }
     }
 
@@ -894,14 +914,24 @@ impl Table {
             self.workers[side as usize] = Worker::spawn(&self.rt, &self.seats[side as usize], self.reporter.clone());
         }
         if self.workers[side as usize].as_ref().is_some_and(|w| w.ask(ask)) {
-            self.pending = Some(Pending { id, side, tries, messages, said });
+            self.pending = Some(Pending { id, side, tries, messages, said, review: None });
         } else {
             self.workers[side as usize] = None;
             self.trouble = Some(format!("{} stopped", color_name(side)));
         }
     }
 
+    fn propose(&mut self, side: Color, tries: u32, messages: usize, prompt: String, review: String) {
+        self.ask(side, Some(tries), messages, Words::default(), prompt);
+        if let Some(pending) = &mut self.pending {
+            pending.review = Some(review);
+        }
+    }
+
     fn hear(&mut self, say: Say) {
+        if self.pending.as_ref().is_some_and(|p| p.review.is_some()) && !matches!(say, Say::Done(_) | Say::Failed(_)) {
+            return;
+        }
         let Some(side) = self.busy() else { return };
         let live = &mut self.live[side as usize];
         match say {
@@ -922,7 +952,7 @@ impl Table {
     }
 
     fn answer(&mut self, text: &str) {
-        let Some(Pending { side, tries, messages, mut said, .. }) = self.pending.take() else { return };
+        let Some(Pending { side, tries, messages, mut said, review, .. }) = self.pending.take() else { return };
         self.live[side as usize].text.clear();
         self.live[side as usize].thought.clear();
 
@@ -956,6 +986,18 @@ impl Table {
             self.settle(side, messages, said, Vec::new());
             return;
         };
+        if let Some(request) = review {
+            match prompt::review_proposal(&self.game, mv.as_deref(), self.checked()) {
+                Ok(preview) => self.ask(side, Some(1), messages, Words::default(), preview + &request),
+                Err(why) if tries < TRIES => {
+                    let retry = prompt::rejection(&self.game, self.checked(), &why)
+                        + "\nThis is still a private proposal. Return only MOVE: <move>.";
+                    self.propose(side, tries + 1, messages, retry, request);
+                }
+                Err(_) => self.trouble = Some(format!("{} could not propose a move in {tries} tries", color_name(side))),
+            }
+            return;
+        }
         let refusal = match mv {
             Some(mv) if mv.eq_ignore_ascii_case("resign") => {
                 self.game.resign(side);

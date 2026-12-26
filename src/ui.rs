@@ -390,6 +390,15 @@ impl ChessApp {
                     })
                     .on_disabled_hover_text("Needs a UCI engine");
             });
+            if Color::ALL.into_iter().any(|side| matches!(self.table.seat(side), Seat::Agent { .. })) {
+                let mut enabled = self.table.second_pass();
+                if look::chip(ui, &mut enabled, "Second pass")
+                    .on_hover_text("Agents check the resulting board before committing. Uses an extra request per move.")
+                    .changed()
+                {
+                    self.table.set_second_pass(enabled);
+                }
+            }
             // The rest is for games without a person.
             if !alone {
                 return;

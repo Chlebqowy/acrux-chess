@@ -128,6 +128,25 @@ pub fn briefing(me: Color, opponent: &str, chats: bool, checked: bool, chat: &[C
     out
 }
 
+pub fn review_proposal(game: &Game, mv: Option<&str>, checked: bool) -> Result<String, String> {
+    let mv = mv.ok_or_else(|| "Missing MOVE line".to_owned())?;
+    let mut after = game.clone();
+    if mv.eq_ignore_ascii_case("resign") {
+        return Ok("You proposed resigning. Check for a defence before deciding. Nothing has been played.\n".into());
+    }
+    if checked {
+        after.play(mv)?;
+    } else {
+        after.play_unchecked(mv)?;
+    }
+    Ok(format!(
+        "Hypothetical board after your proposed {mv}:\n{}\nCheck the opponent's strongest checks, captures and threats. \
+         Nothing has been played. Confirm or replace your move from the ORIGINAL position below. \
+         Give only your final move and its requested commentary or messages.\n\n",
+        diagram(&after)
+    ))
+}
+
 /// `explain` asks for the detailed comment of a game without a person. Without `checked` the list of legal moves is left out,
 /// as it would do the checking for the agent, and nothing says so.
 pub fn move_request(game: &Game, me: Color, checked: bool, explain: bool, style: &str, unanswered: &[String]) -> String {

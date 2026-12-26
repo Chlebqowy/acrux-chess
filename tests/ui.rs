@@ -1140,3 +1140,17 @@ fn middle_clicks_highlight_squares() {
     h.run_steps(3);
     assert!(lit(&h).is_empty());
 }
+
+#[test]
+fn second_pass_toggle() {
+    let mut h = window(Seat::Human, Seat::agent(BackendKind::Claude));
+    for (width, height) in [(1080., 740.), (760., 520.)] {
+        h.set_size(egui::vec2(width, height));
+        h.run_steps(3);
+        for enabled in [false, true] {
+            assert_eq!(h.state().as_ref().unwrap().table.second_pass(), enabled);
+            shot(&mut h, &format!("second-{width}-{enabled}"));
+            click(&mut h, &["Second pass"]);
+        }
+    }
+}

@@ -182,6 +182,10 @@ engine rates the moves as soon as the game ends, if the live review hasn't alrea
 **Usage.** A warning appears when an agent in the game has used 90 % of its 5-hour or weekly limit, or has reached it.
 The readings come from Acrux's tracker and are shared with Acrux.
 
+**Second pass** lets each two-player chess agent privately propose a move, inspect the resulting board,
+and confirm or replace it. Only the final answer is shown. This costs one extra agent request per move
+and uses no engine analysis. The setting is saved with the game and defaults to off.
+
 **Live review** judges every move as it is played, beside the board. It is off until switched on. In a
 game with a person it is a help, since it also shows who stands better.
 

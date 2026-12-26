@@ -91,6 +91,8 @@ struct Saved {
     styles: [String; 2],
     voice: Voice,
     unchecked: bool,
+    #[serde(default)]
+    second_pass: bool,
     stepping: bool,
     log: Vec<SavedEntry>,
 }
@@ -183,7 +185,7 @@ struct Mark {
     closing: [Option<u64>; 2],
     seats: [Seat; 2],
     styles: [String; 2],
-    rules: (Voice, bool, bool),
+    rules: (Voice, bool, bool, bool),
     direct_heard: usize,
     said: (usize, Option<u64>, usize),
 }
@@ -199,7 +201,7 @@ impl Mark {
             closing: t.closing,
             seats: Color::ALL.map(|c| t.seat(c).clone()),
             styles: Color::ALL.map(|c| t.style(c).to_owned()),
-            rules: (t.voice(), t.unchecked(), t.stepping),
+            rules: (t.voice(), t.unchecked(), t.stepping, t.second_pass()),
             direct_heard: log.iter().filter(|e| matches!(e.kind, EntryKind::Direct { heard: true, .. })).count(),
             said: (log.len(), log.iter().map(|e| e.id).max(), log.iter().filter(|e| e.answered).count()),
         }
@@ -227,6 +229,7 @@ impl Keeper {
                 table.closing = saved.closing;
                 table.set_voice(saved.voice);
                 table.set_unchecked(saved.unchecked);
+                table.set_second_pass(saved.second_pass);
                 table.stepping = saved.stepping;
                 table.paused = !table.has_human();
                 Ok(true)
@@ -289,6 +292,7 @@ fn write(path: &Path, table: &Table) -> std::io::Result<()> {
         styles: Color::ALL.map(|c| table.style(c).to_owned()),
         voice: table.voice(),
         unchecked: table.unchecked(),
+        second_pass: table.second_pass(),
         stepping: table.stepping,
         log: table.log().iter().map(SavedEntry::from).collect(),
     };
@@ -313,6 +317,7 @@ mod tests {
         let path = dir.path().join("sub/game.json");
         let mut t = table();
         t.set_unchecked(true);
+        t.set_second_pass(true);
         t.set_style(Color::White, "Gambits \"only\"".into());
         t.stepping = false;
         // Castling, en passant, a promotion and an illegal move, from a position with Black to move.
