@@ -391,7 +391,7 @@ impl Table {
             let Some(voice) = self.speaker(side) else { return };
             (voice, prompt::voice_briefing(&self.seat(side).name(), side, &self.seat(!side).described()))
         };
-        let ask = Ask { id, briefing, prompt: request, game: self.game.clone() };
+        let ask = Ask { origin: "game.chess", id, briefing, prompt: request, game: self.game.clone() };
         let slot = if agent { &mut self.workers } else { &mut self.voices };
         let worker = &mut slot[side as usize];
         if worker.is_none() {
@@ -901,7 +901,7 @@ impl Table {
         self.next_id += 1;
         let chat = self.chat_for(side);
         let briefing = prompt::briefing(side, &self.seat(!side).described(), self.chat_partner().is_some(), self.checked(), &chat);
-        let ask = Ask { id, briefing, prompt, game: self.game.clone() };
+        let ask = Ask { origin: "game.chess", id, briefing, prompt, game: self.game.clone() };
 
         if let Seat::Engine { path, .. } = self.seat(side)
             && let Some(why) = self.game.beyond(engine::skill(path))
@@ -1099,7 +1099,7 @@ impl Table {
             (prompt::voice_chat_briefing(&name, side, &chat), prompt::chat_request(&self.game, side, &messages))
         };
         let id = self.new_id();
-        let ask = Ask { id, briefing, prompt, game: self.game.clone() };
+        let ask = Ask { origin: "game.chess", id, briefing, prompt, game: self.game.clone() };
         // Never the player's own session: it would learn the plan.
         let slot = &mut self.voices[side as usize];
         if slot.is_none() {

@@ -762,7 +762,7 @@ impl Table {
             new: count,
         };
         let ally = self.ally(side);
-        let ask = Ask {
+        let ask = Ask { origin: "game.quad",
             id,
             briefing: prompt::briefing(&scene, engine),
             prompt: match (&pending.job, refused) {

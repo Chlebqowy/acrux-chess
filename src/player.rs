@@ -63,6 +63,7 @@ impl Seat {
 
 #[derive(Debug, Clone)]
 pub struct Ask {
+    pub origin: &'static str,
     pub id: u64,
     /// Sent ahead of `prompt` when the agent's session is new.
     pub briefing: String,

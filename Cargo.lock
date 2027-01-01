@@ -189,10 +189,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "acrux-core"
+version = "0.1.0"
+source = "git+https://github.com/Chlebqowy/acrux?rev=9ebfeaf10c72d45ac63f05d753ff3c44d2ba6abb#9ebfeaf10c72d45ac63f05d753ff3c44d2ba6abb"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "acrux-games"
 version = "0.1.0"
 dependencies = [
  "acrux-ai",
+ "acrux-core",
  "anyhow",
  "cozy-chess",
  "eframe",

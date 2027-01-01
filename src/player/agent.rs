@@ -304,6 +304,8 @@ async fn turn(
         *slot = Some(started.with_context(|| format!("{} didn't start in time", kind.label()))??);
     }
     let session = slot.as_mut().context("No session")?;
+    let index = |id: &str| acrux_core::register(&format!("{}:{id}", kind.short_label()), ask.origin, "Game session");
+    index(&session.id)?;
     let prompt = if session.briefed { ask.prompt } else { format!("{}\n{}", ask.briefing, ask.prompt) };
     session.client.session_prompt(&session.id, &prompt).await?;
     session.briefed = true;
@@ -347,7 +349,10 @@ async fn turn(
             AcpEvent::ClaudeRateLimit(info) => reporter.send(Report::Usage(UsageCommand::ClaudeRateLimit(info))),
             AcpEvent::ModelsUpdated(models) if !models.is_empty() => report_models(kind, models, reporter),
             // The session id can change with the first turn (Codex's thread).
-            AcpEvent::SessionReady { session_id, .. } => session.id = session_id,
+            AcpEvent::SessionReady { session_id, .. } => {
+                index(&session_id)?;
+                session.id = session_id;
+            }
             AcpEvent::RpcError { context, message } => match context.as_str() {
                 "session/set_model" | "session/set_mode" | "session/set_config_option" => bail!("{context}: {message}"),
                 "JSON-RPC parse" => {}

@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+acrux-core = { git = "https://github.com/Chlebqowy/acrux", rev = "9ebfeaf10c72d45ac63f05d753ff3c44d2ba6abb" }
 # Agent backends (`acrux::orbit`) and the palette, linked the way Meissa does it.
 acrux = { package = "acrux-ai", git = "https://github.com/Chlebqowy/acrux", rev = "0b63d6fb55c11cd019b16ce70ee13cd5371cd850" }
 # Move generation (MIT). Checked against published perft counts in `src/game/tests.rs`.
